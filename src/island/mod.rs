@@ -1455,10 +1455,11 @@ impl IslandWindow {
     }
 
     fn set_search_focus(&self, want_focus: bool) {
+        use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
         use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
         use windows::Win32::UI::WindowsAndMessaging::{
-            AttachThreadInput, GetCurrentThreadId, GetForegroundWindow, GetWindowThreadProcessId,
-            SetForegroundWindow, SetWindowPos, ShowWindow, SWP_FRAMECHANGED, SW_SHOW,
+            GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos,
+            ShowWindow, SWP_FRAMECHANGED, SW_SHOW,
         };
         unsafe {
             let cur = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
@@ -1486,7 +1487,7 @@ impl IslandWindow {
                 // browser owns the foreground when Ctrl+Space is pressed). Temporarily
                 // attach our input queue to the foreground thread's, then focus.
                 let fg = GetForegroundWindow();
-                let fg_thread = if fg.0.is_null() {
+                let fg_thread = if fg.is_invalid() {
                     0
                 } else {
                     GetWindowThreadProcessId(fg, None)
