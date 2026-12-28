@@ -8781,16 +8781,8 @@ impl SettingsWindow {
             theme.text_primary,
         );
 
-        let clip_top = 48.0;
-        let clip_h = SETTINGS_H_DIP - clip_top - 10.0;
         let row_h = 56.0;
-        let card1 = Rect { x: cx, y: 52.0 - self.scroll_y, w: cw, h: row_h };
-        unsafe {
-            self.dc.PushAxisAlignedClip(
-                &Rect { x: cx - 2.0, y: clip_top, w: cw + 4.0, h: clip_h }.d2d(),
-                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            );
-        }
+        let card1 = Rect { x: cx, y: 52.0, w: cw, h: row_h };
         draw_card(&self.dc, card1, theme);
         let show_expand_dd = cfg.widget_expand_enabled && cfg.file_relay_widget_enabled;
         draw_setting_row_header(
@@ -9008,8 +9000,16 @@ impl SettingsWindow {
             theme.text_primary,
         );
 
+        let clip_top = 48.0;
+        let clip_h = SETTINGS_H_DIP - clip_top - 10.0;
         let row_h = 56.0;
-        let card1 = Rect { x: cx, y: 52.0, w: cw, h: row_h };
+        let card1 = Rect { x: cx, y: 52.0 - self.scroll_y, w: cw, h: row_h };
+        unsafe {
+            self.dc.PushAxisAlignedClip(
+                &Rect { x: cx - 2.0, y: clip_top, w: cw + 4.0, h: clip_h }.d2d(),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+        }
         draw_card(&self.dc, card1, theme);
         let show_expand_dd = cfg.widget_expand_enabled && cfg.search_widget_enabled;
         draw_setting_row_header(
