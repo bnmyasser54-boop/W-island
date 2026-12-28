@@ -525,6 +525,32 @@ pub(super) const ITEMS: &[(SettingsTab, &str, &str)] = &[
         "选择展开后磁盘面板的排版样式",
     ),
     (SettingsTab::WidgetDisk, "组件排序", "灵动岛组件显示顺序"),
+    (
+        SettingsTab::WidgetSearch,
+        "开启搜索",
+        "按搜索快捷键呼出搜索栏；输入关键词前缀可直达常用站点",
+    ),
+    (
+        SettingsTab::WidgetSearch,
+        "固定宽度搜索栏",
+        "开启后搜索栏为固定宽度；关闭时随输入长度自动伸缩",
+    ),
+    (
+        SettingsTab::WidgetSearch,
+        "左侧图标",
+        "图标跟随当前搜索引擎，或始终显示统一搜索图标",
+    ),
+    (
+        SettingsTab::WidgetSearch,
+        "默认搜索引擎",
+        "未输入前缀时使用的站点",
+    ),
+    (
+        SettingsTab::WidgetSearch,
+        "自定义站点",
+        "添加自己的站点：填写关键词与网址，可选搜索地址格式（含 %s）",
+    ),
+    (SettingsTab::WidgetSearch, "组件排序", "灵动岛组件显示顺序"),
 ];
 
 pub(super) fn visible(cfg: &crate::config::AppConfig, tab: SettingsTab, title: &str) -> bool {
@@ -593,6 +619,8 @@ pub(super) fn visible(cfg: &crate::config::AppConfig, tab: SettingsTab, title: &
         (SettingsTab::WidgetFileRelay, _) => cfg.file_relay_widget_enabled,
         (SettingsTab::WidgetDisk, "开启磁盘空间") => true,
         (SettingsTab::WidgetDisk, _) => cfg.disk_widget_enabled,
+        (SettingsTab::WidgetSearch, "开启搜索") => true,
+        (SettingsTab::WidgetSearch, _) => cfg.search_widget_enabled,
         _ => true,
     }
 }

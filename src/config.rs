@@ -338,6 +338,7 @@ pub struct AppConfig {
     pub mouse_passthrough: bool,
     pub hotkey_toggle_visible: String,
     pub hotkey_toggle_expand: String,
+    pub hotkey_toggle_search: String,
     pub widget_expand_enabled: bool,
     pub idle_content: IdleContent,
     pub side_idle_content: SideIdleContent,
@@ -475,8 +476,32 @@ pub struct AppConfig {
     pub disk_expand_mode: WidgetExpandMode,
     pub disk_style: DiskWidgetStyle,
     pub disk_expanded_style: DiskExpandedStyle,
+    pub search_widget_enabled: bool,
+    /// true = fixed-width search bar; false (default) = minimal pill that
+    /// grows with the typed text.
+    #[serde(default)]
+    pub search_fixed_mode: bool,
+    #[serde(deserialize_with = "deserialize_widget_expand_mode")]
+    pub search_expand_mode: WidgetExpandMode,
+    /// User-defined search sites (built-ins are merged at runtime).
+    #[serde(default)]
+    pub search_sites: Vec<crate::search::SearchSite>,
+    /// Keyword of the default engine used when no prefix is typed.
+    #[serde(default = "default_search_default_engine")]
+    pub search_default_engine: String,
+    /// "follow" (icon follows active engine) or "unified" (single icon).
+    #[serde(default = "default_search_icon_mode")]
+    pub search_icon_mode: String,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn default_search_default_engine() -> String {
+    "g".to_string()
+}
+
+fn default_search_icon_mode() -> String {
+    "follow".to_string()
 }
 
 fn default_clock_alarm_volume() -> u32 {
@@ -522,6 +547,7 @@ impl Default for AppConfig {
             mouse_passthrough: false,
             hotkey_toggle_visible: String::new(),
             hotkey_toggle_expand: String::new(),
+            hotkey_toggle_search: "Ctrl+Space".to_string(),
             widget_expand_enabled: true,
             idle_content: IdleContent::Xiaoyu,
             side_idle_content: SideIdleContent::Xiaoyu,
@@ -626,6 +652,12 @@ impl Default for AppConfig {
             disk_expand_mode: WidgetExpandMode::Expandable,
             disk_style: DiskWidgetStyle::DrivePercent,
             disk_expanded_style: DiskExpandedStyle::DriveList,
+            search_widget_enabled: true,
+            search_fixed_mode: false,
+            search_expand_mode: WidgetExpandMode::Expandable,
+            search_sites: Vec::new(),
+            search_default_engine: default_search_default_engine(),
+            search_icon_mode: default_search_icon_mode(),
             extra: BTreeMap::new(),
         }
     }
@@ -644,7 +676,37 @@ impl AppConfig {
             WidgetKind::AiQuota => self.ai_quota_expand_mode,
             WidgetKind::FileRelay => self.file_relay_expand_mode,
             WidgetKind::Disk => self.disk_expand_mode,
+            WidgetKind::Search => self.search_expand_mode,
         }
+    }
+
+    /// All search sites: built-ins first, then user sites that do not shadow
+    /// a built-in keyword. Duplicated keywords keep the first entry.
+    pub fn all_search_sites(&self) -> Vec<crate::search::SearchSite> {
+        let mut out = crate::search::builtin_sites();
+        for site in &self.search_sites {
+            if site.keyword.trim().is_empty() || site.home_url.trim().is_empty() {
+                continue;
+            }
+            if out.iter().any(|s| s.keyword.eq_ignore_ascii_case(&site.keyword)) {
+                continue;
+            }
+            out.push(site.clone());
+        }
+        out
+    }
+
+    /// Index (in `all_search_sites`) of the configured default engine.
+    pub fn search_default_index(&self) -> usize {
+        let sites = self.all_search_sites();
+        sites
+            .iter()
+            .position(|s| s.keyword.eq_ignore_ascii_case(&self.search_default_engine))
+            .unwrap_or(0)
+    }
+
+    pub fn search_icon_mode_parsed(&self) -> crate::search::SearchIconMode {
+        crate::search::SearchIconMode::from_str(&self.search_icon_mode)
     }
 
     pub fn can_direct_expand_widget(&self, kind: WidgetKind) -> bool {
@@ -888,10 +950,41 @@ impl AppConfig {
         }
         self.hotkey_toggle_visible = crate::hotkey::normalize_hotkey_string(&self.hotkey_toggle_visible);
         self.hotkey_toggle_expand = crate::hotkey::normalize_hotkey_string(&self.hotkey_toggle_expand);
+        self.hotkey_toggle_search = crate::hotkey::normalize_hotkey_string(&self.hotkey_toggle_search);
         if !self.hotkey_toggle_visible.is_empty()
             && self.hotkey_toggle_visible == self.hotkey_toggle_expand
         {
             self.hotkey_toggle_expand.clear();
+        }
+        if !self.hotkey_toggle_search.is_empty()
+            && (self.hotkey_toggle_search == self.hotkey_toggle_visible
+                || self.hotkey_toggle_search == self.hotkey_toggle_expand)
+        {
+            self.hotkey_toggle_search.clear();
+        }
+        // Normalize user search sites: lowercase keyword, trim, drop empties/dupes.
+        {
+            let mut seen: Vec<String> = Vec::new();
+            self.search_sites.retain_mut(|site| {
+                site.keyword = site.keyword.trim().to_lowercase();
+                site.name = site.name.trim().to_string();
+                site.home_url = crate::search::normalize_url(&site.home_url);
+                site.search_url_format = site.search_url_format.trim().to_string();
+                if site.keyword.is_empty() || site.home_url.is_empty() {
+                    return false;
+                }
+                if seen.iter().any(|k| k == &site.keyword) {
+                    return false;
+                }
+                seen.push(site.keyword.clone());
+                true
+            });
+            if self.search_default_engine.trim().is_empty() {
+                self.search_default_engine = default_search_default_engine();
+            }
+            if !matches!(self.search_icon_mode.as_str(), "follow" | "unified") {
+                self.search_icon_mode = default_search_icon_mode();
+            }
         }
         self.sync_widget_order();
         let mut order = Vec::with_capacity(WidgetKind::COUNT);
@@ -934,6 +1027,7 @@ impl AppConfig {
             WidgetKind::AiQuota => self.ai_quota_widget_enabled,
             WidgetKind::FileRelay => self.file_relay_widget_enabled,
             WidgetKind::Disk => self.disk_widget_enabled,
+            WidgetKind::Search => self.search_widget_enabled,
         }
     }
 
@@ -949,6 +1043,7 @@ impl AppConfig {
             WidgetKind::AiQuota => self.ai_quota_widget_enabled = enabled,
             WidgetKind::FileRelay => self.file_relay_widget_enabled = enabled,
             WidgetKind::Disk => self.disk_widget_enabled = enabled,
+            WidgetKind::Search => self.search_widget_enabled = enabled,
         }
         if enabled {
             if !self.widget_order.contains(&kind) {
@@ -1106,6 +1201,7 @@ mod tests {
                 WidgetKind::Network,
                 WidgetKind::Battery,
                 WidgetKind::Disk,
+                WidgetKind::Search,
                 WidgetKind::FileRelay,
                 WidgetKind::Clipboard
             ]

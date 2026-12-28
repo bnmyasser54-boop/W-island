@@ -72,10 +72,11 @@ pub enum WidgetKind {
     AiQuota,
     FileRelay,
     Disk,
+    Search,
 }
 
 impl WidgetKind {
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 11;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Resource,
         Self::Network,
@@ -87,6 +88,7 @@ impl WidgetKind {
         Self::AiQuota,
         Self::FileRelay,
         Self::Disk,
+        Self::Search,
     ];
     pub const DEFAULT_SIDEBAR_ORDER: [Self; Self::COUNT] = [
         Self::AiQuota,
@@ -97,6 +99,7 @@ impl WidgetKind {
         Self::Network,
         Self::Battery,
         Self::Disk,
+        Self::Search,
         Self::FileRelay,
         Self::Clipboard,
     ];
@@ -119,6 +122,7 @@ impl WidgetKind {
             Self::AiQuota => 7,
             Self::FileRelay => 8,
             Self::Disk => 9,
+            Self::Search => 10,
         }
     }
 
@@ -134,6 +138,7 @@ impl WidgetKind {
             Self::AiQuota => "Agent 监控",
             Self::FileRelay => "文件中转站",
             Self::Disk => "磁盘空间",
+            Self::Search => "搜索",
         }
     }
 }
@@ -1904,6 +1909,7 @@ pub fn is_widget_visible(cfg: &AppConfig, kind: WidgetKind) -> bool {
         WidgetKind::AiQuota => cfg.ai_quota_widget_enabled,
         WidgetKind::FileRelay => cfg.file_relay_widget_enabled,
         WidgetKind::Disk => cfg.disk_widget_enabled,
+        WidgetKind::Search => cfg.search_widget_enabled,
     }
 }
 
@@ -2137,6 +2143,12 @@ pub fn measure_widget_width(
                 DiskWidgetStyle::FreeSpace => 72.0,
                 DiskWidgetStyle::IconOnly => 24.0,
             }
+        }
+        WidgetKind::Search => {
+            if !cfg.search_widget_enabled {
+                return 0.0;
+            }
+            24.0
         }
     }
 }
@@ -3224,6 +3236,10 @@ impl WidgetRenderer {
             }
         }
 
+        if is_widget_visible(cfg, WidgetKind::Search) {
+            out[WidgetKind::Search.index()] = 24.0;
+        }
+
         if is_widget_visible(cfg, WidgetKind::Disk) {
             let label = snap.disk.compact_label(cfg.disk_style);
             let sys_pct = snap
@@ -3408,6 +3424,9 @@ impl WidgetRenderer {
                 WidgetKind::Disk => {
                     self.draw_disk_widget(dc, brush, cfg, &snap.disk, slot, is_dark, item_alpha);
                 }
+                WidgetKind::Search => {
+                    self.draw_search_widget(dc, slot, is_dark, item_alpha);
+                }
             }
         }
 
@@ -3569,6 +3588,161 @@ impl WidgetRenderer {
                 self.draw_expanded_disk(
                     dc, brush, cfg, &snap.disk, pill, is_dark, alpha,
                 );
+            }
+            WidgetKind::Search => {
+                self.draw_expanded_search(dc, brush, cfg, pill, is_dark, alpha);
+            }
+        }
+    }
+
+    fn draw_search_widget(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        slot: Rect,
+        is_dark: bool,
+        alpha: f32,
+    ) {
+        let cy = slot.y + slot.h * 0.5;
+        let icon_rgb: u32 = if is_dark { 0xD4D9E2 } else { 0x363B45 };
+        self.weather_svg.borrow_mut().draw(
+            dc,
+            crate::gfx::svg::IconKind::Search,
+            slot.x + slot.w * 0.5,
+            cy,
+            13.5,
+            icon_rgb,
+            0.94 * alpha,
+        );
+    }
+
+    fn draw_expanded_search(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        brush: &ID2D1SolidColorBrush,
+        cfg: &AppConfig,
+        pill: Rect,
+        is_dark: bool,
+        alpha: f32,
+    ) {
+        let text_pri = primary_text_color(is_dark, alpha);
+        let text_sec = secondary_text_color(is_dark, alpha);
+        let accent_rgb: [f32; 3] = if is_dark {
+            [0.38, 0.75, 0.97]
+        } else {
+            [0.01, 0.52, 0.78]
+        };
+        let acc_col = rgba(accent_rgb[0], accent_rgb[1], accent_rgb[2], 0.96 * alpha);
+        let pad_x = 14.0;
+        let inner_w = (pill.w - pad_x * 2.0).max(160.0);
+
+        // Header: title + hint.
+        let title = crate::i18n::tr("搜索");
+        let hint = crate::i18n::tr("输入关键词加空格快速搜索，如 yt + 空格");
+        self.draw_direct_text(
+            dc,
+            title,
+            &self.fmt_single_lead,
+            Rect { x: pill.x + pad_x, y: pill.y + 12.0, w: inner_w, h: SINGLE_LINE_H },
+            brush,
+            text_pri,
+        );
+        self.draw_direct_text(
+            dc,
+            hint,
+            &self.fmt_single_lead,
+            Rect { x: pill.x + pad_x, y: pill.y + 30.0, w: inner_w, h: SINGLE_LINE_H },
+            brush,
+            text_sec,
+        );
+
+        // Site list: keyword chip + name + home/search badge.
+        let sites = cfg.all_search_sites();
+        let top = pill.y + 56.0;
+        let row_h = 22.0;
+        for (i, site) in sites.iter().enumerate() {
+            let y = top + row_h * i as f32;
+            if y + row_h > pill.y + pill.h - 8.0 {
+                break;
+            }
+            let kw = format!("{} ", site.keyword);
+            let kw_w = self
+                .measure_text_width(&kw, &self.fmt_single_lead, 80.0)
+                .ceil()
+                .clamp(28.0, 72.0);
+            let chip = Rect {
+                x: pill.x + pad_x,
+                y: y + 2.0,
+                w: kw_w,
+                h: row_h - 4.0,
+            };
+            let chip_col = if site.builtin {
+                rgba(accent_rgb[0], accent_rgb[1], accent_rgb[2], 0.18 * alpha)
+            } else {
+                rgba(0.55, 0.55, 0.58, 0.16 * alpha)
+            };
+            unsafe {
+                brush.SetColor(&chip_col);
+                dc.FillRoundedRectangle(
+                    &windows::Win32::Graphics::Direct2D::Common::D2D1_ROUNDED_RECT {
+                        rect: chip.d2d(),
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    },
+                    brush,
+                );
+            }
+            self.draw_direct_text(
+                dc,
+                &kw,
+                &self.fmt_single_lead,
+                Rect { x: chip.x, y: y + 2.0, w: kw_w, h: row_h - 4.0 },
+                brush,
+                acc_col,
+            );
+            let name_x = chip.x + kw_w + 10.0;
+            self.draw_direct_text(
+                dc,
+                &site.name,
+                &self.fmt_single_lead,
+                Rect {
+                    x: name_x,
+                    y,
+                    w: (pill.x + pad_x + inner_w - name_x - 90.0).max(40.0),
+                    h: row_h,
+                },
+                brush,
+                text_pri,
+            );
+            let badge = if site.has_search() {
+                crate::i18n::tr("可搜索")
+            } else {
+                crate::i18n::tr("直达")
+            };
+            self.draw_direct_text(
+                dc,
+                badge,
+                &self.fmt_single_lead,
+                Rect {
+                    x: pill.x + pad_x + inner_w - 60.0,
+                    y,
+                    w: 60.0,
+                    h: row_h,
+                },
+                brush,
+                text_sec,
+            );
+            // Divider.
+            if i + 1 < sites.len() {
+                unsafe {
+                    brush.SetColor(&rgba(0.5, 0.5, 0.5, 0.10 * alpha));
+                    let line = Rect {
+                        x: pill.x + pad_x,
+                        y: y + row_h - 0.5,
+                        w: inner_w,
+                        h: 0.5,
+                    };
+                    dc.FillRectangle(&line.d2d(), brush);
+                }
             }
         }
     }
@@ -11479,6 +11653,7 @@ fn compute_widget_cache_key(
         mix(&mut h, snap.disk.revision);
         mix(&mut h, snap.disk.drives.len() as u64);
     }
+    mix(&mut h, cfg.search_widget_enabled as u64);
     for i in 0..WidgetKind::COUNT {
         mix(&mut h, (anim.slot_x[i] * 4.0).round() as i64 as u64);
         mix(&mut h, (anim.slot_w[i] * 4.0).round() as i64 as u64);

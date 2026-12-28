@@ -1,5 +1,5 @@
 pub mod components;
-mod input;
+pub(crate) mod input;
 mod sidebar;
 mod search;
 mod splash;
@@ -110,6 +110,7 @@ pub enum SettingsTab {
     WidgetAiQuota = 12,
     WidgetFileRelay = 13,
     WidgetDisk = 14,
+    WidgetSearch = 15,
 }
 
 const EXPAND_DELAY_PRESETS_MS: [u32; 8] = [0, 50, 100, 150, 200, 300, 500, 800];
@@ -177,6 +178,8 @@ pub enum DropdownKind {
     DiskExpandMode,
     DiskStyle,
     DiskExpandedStyle,
+    SearchExpandMode,
+    SearchIconMode,
     CalendarRepeat,
     CalendarDuration,
     ResourceGpu,
@@ -291,10 +294,12 @@ impl DropdownKind {
             | Self::ClockExpandMode
             | Self::AiQuotaExpandMode
             | Self::FileRelayExpandMode
-            | Self::DiskExpandMode => &["可展开", "仅翻页", "不交互"],
+            | Self::DiskExpandMode
+            | Self::SearchExpandMode => &["可展开", "仅翻页", "不交互"],
             Self::FileRelayStyle => &["图标与数量", "极简图标"],
             Self::DiskStyle => &["盘符与占用率", "剩余空间", "极简图标"],
             Self::DiskExpandedStyle => &["驱动器列表", "卡片总览"],
+            Self::SearchIconMode => &["跟随搜索引擎图标", "统一搜索图标"],
             Self::AiQuotaStyle => &["简称双环与余量", "双环与余量", "简称与倒计时", "极简百分比"],
             Self::AiQuotaExpandedStyle => &["双窗详情", "多平台总览"],
             Self::AiQuotaRefreshInterval => &["每 30 秒", "每 1 分钟", "每 2 分钟", "每 5 分钟"],
@@ -514,6 +519,14 @@ impl DropdownKind {
                 .iter()
                 .position(|&x| x == cfg.disk_expanded_style)
                 .unwrap_or(0),
+            Self::SearchExpandMode => WidgetExpandMode::ALL
+                .iter()
+                .position(|&m| m == cfg.search_expand_mode)
+                .unwrap_or(0),
+            Self::SearchIconMode => match cfg.search_icon_mode_parsed() {
+                crate::search::SearchIconMode::FollowEngine => 0,
+                crate::search::SearchIconMode::Unified => 1,
+            },
             Self::CalendarRepeat | Self::CalendarDuration | Self::ResourceGpu => 0,
         }
     }
@@ -979,6 +992,25 @@ impl DropdownKind {
                     }
                 }
             }
+            Self::SearchExpandMode => {
+                if let Some(&v) = WidgetExpandMode::ALL.get(idx) {
+                    if cfg.search_expand_mode != v {
+                        cfg.search_expand_mode = v;
+                        return true;
+                    }
+                }
+            }
+            Self::SearchIconMode => {
+                let v = if idx == 1 {
+                    crate::search::SearchIconMode::Unified
+                } else {
+                    crate::search::SearchIconMode::FollowEngine
+                };
+                if cfg.search_icon_mode_parsed() != v {
+                    cfg.search_icon_mode = v.as_str().to_string();
+                    return true;
+                }
+            }
             Self::Language => {
                 let v = match idx {
                     1 => AppLanguage::ZhCn,
@@ -1002,6 +1034,7 @@ impl DropdownKind {
 enum HotkeySlot {
     ToggleVisible,
     ToggleExpand,
+    ToggleSearch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1107,6 +1140,9 @@ pub enum ResetField {
     DiskWidgetEnabled,
     DiskStyle,
     DiskExpandedStyle,
+    HotkeyToggleSearch,
+    SearchWidgetEnabled,
+    SearchFixedMode,
 }
 
 impl ResetField {
@@ -1210,6 +1246,7 @@ impl ResetField {
             Self::MousePassthrough => cfg.mouse_passthrough != def.mouse_passthrough,
             Self::HotkeyToggleVisible => cfg.hotkey_toggle_visible != def.hotkey_toggle_visible,
             Self::HotkeyToggleExpand => cfg.hotkey_toggle_expand != def.hotkey_toggle_expand,
+            Self::HotkeyToggleSearch => cfg.hotkey_toggle_search != def.hotkey_toggle_search,
             Self::GameModeProcesses => cfg.game_mode_processes != def.game_mode_processes,
             Self::WidgetExpandEnabled => cfg.widget_expand_enabled != def.widget_expand_enabled,
             Self::TargetMonitor => !cfg.target_monitor_id.is_empty(),
@@ -1320,6 +1357,12 @@ impl ResetField {
             }
             Self::DiskStyle => cfg.disk_style != def.disk_style,
             Self::DiskExpandedStyle => cfg.disk_expanded_style != def.disk_expanded_style,
+            Self::SearchWidgetEnabled => {
+                cfg.search_widget_enabled != def.search_widget_enabled
+                    || (cfg.widget_expand_enabled
+                        && cfg.search_expand_mode != def.search_expand_mode)
+            }
+            Self::SearchFixedMode => cfg.search_fixed_mode != def.search_fixed_mode,
         }
     }
 
@@ -1426,6 +1469,9 @@ impl ResetField {
             Self::MousePassthrough => cfg.mouse_passthrough = def.mouse_passthrough,
             Self::HotkeyToggleVisible => cfg.hotkey_toggle_visible.clear(),
             Self::HotkeyToggleExpand => cfg.hotkey_toggle_expand.clear(),
+            Self::HotkeyToggleSearch => {
+                cfg.hotkey_toggle_search = def.hotkey_toggle_search.clone()
+            }
             Self::GameModeProcesses => cfg.game_mode_processes = def.game_mode_processes,
             Self::WidgetExpandEnabled => cfg.widget_expand_enabled = def.widget_expand_enabled,
             Self::TargetMonitor => cfg.target_monitor_id = def.target_monitor_id,
@@ -1541,6 +1587,11 @@ impl ResetField {
             }
             Self::DiskStyle => cfg.disk_style = def.disk_style,
             Self::DiskExpandedStyle => cfg.disk_expanded_style = def.disk_expanded_style,
+            Self::SearchWidgetEnabled => {
+                cfg.set_widget_enabled(WidgetKind::Search, def.search_widget_enabled);
+                cfg.search_expand_mode = def.search_expand_mode;
+            }
+            Self::SearchFixedMode => cfg.search_fixed_mode = def.search_fixed_mode,
         }
         true
     }
@@ -1559,6 +1610,10 @@ pub enum WeatherInputField {
     CalendarEndTime,
     GameModeProcesses,
     ClockCityQuery,
+    SearchKeyword,
+    SearchName,
+    SearchHome,
+    SearchFormat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1605,6 +1660,7 @@ pub enum ControlId {
     ToggleMousePassthrough,
     BtnHotkeyToggleVisible,
     BtnHotkeyToggleExpand,
+    BtnHotkeyToggleSearch,
     ToggleWidgetExpand,
     ToggleResourceWidget,
     ToggleResourceCpu,
@@ -1635,6 +1691,14 @@ pub enum ControlId {
     ToggleFileRelayWidget,
     ToggleFileRelayMoveOnDrag,
     ToggleDiskWidget,
+    ToggleSearchWidget,
+    ToggleSearchFixedMode,
+    SearchSiteDelete(usize),
+    SearchSiteEdit(usize),
+    SearchSiteDefault(usize),
+    BtnSearchSiteAdd,
+    BtnSearchSiteSave,
+    BtnSearchSiteCancel,
     BtnCalendarToggleComposer,
     BtnCalendarCancelComposer,
     BtnCalendarFilter(u8),
@@ -1782,6 +1846,7 @@ pub struct SettingsWindow {
     focused_input: Option<WeatherInputField>,
     recording_hotkey: Option<HotkeySlot>,
     hotkey_conflict_visible: bool,
+    hotkey_conflict_search: bool,
     hotkey_conflict_expand: bool,
     input_caret: usize,
     input_anchor: usize,
@@ -1800,6 +1865,13 @@ pub struct SettingsWindow {
     config_io_status: String,
     config_io_slot: std::sync::Arc<std::sync::Mutex<Option<(bool, std::result::Result<Option<String>, String>)>>>,
     clock_city_query_buf: String,
+    // Search site editor
+    search_edit_open: bool,
+    search_edit_idx: Option<usize>,
+    search_kw_buf: String,
+    search_name_buf: String,
+    search_home_buf: String,
+    search_fmt_buf: String,
     clock_city_region: crate::clock::WorldRegion,
     clock_city_scroll: usize,
     clock_city_max_scroll: usize,
@@ -1973,6 +2045,7 @@ impl SettingsWindow {
                 focused_input: None,
                 recording_hotkey: None,
                 hotkey_conflict_visible: false,
+                hotkey_conflict_search: false,
                 hotkey_conflict_expand: false,
                 input_caret: 0,
                 input_anchor: 0,
@@ -1991,6 +2064,12 @@ impl SettingsWindow {
                 config_io_status: String::new(),
                 config_io_slot: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 clock_city_query_buf: String::new(),
+                search_edit_open: false,
+                search_edit_idx: None,
+                search_kw_buf: String::new(),
+                search_name_buf: String::new(),
+                search_home_buf: String::new(),
+                search_fmt_buf: String::new(),
                 clock_city_region: crate::clock::WorldRegion::All,
                 clock_city_scroll: 0,
                 clock_city_max_scroll: 0,
@@ -2383,6 +2462,7 @@ impl SettingsWindow {
             Some(ControlId::Nav(SettingsTab::WidgetAiQuota)) => Some(WidgetKind::AiQuota),
             Some(ControlId::Nav(SettingsTab::WidgetFileRelay)) => Some(WidgetKind::FileRelay),
             Some(ControlId::Nav(SettingsTab::WidgetDisk)) => Some(WidgetKind::Disk),
+            Some(ControlId::Nav(SettingsTab::WidgetSearch)) => Some(WidgetKind::Search),
             _ => None,
         }
     }
@@ -2414,7 +2494,7 @@ impl SettingsWindow {
             return SettingsAction::None;
         };
 
-        if !matches!(hit, ControlId::BtnHotkeyToggleVisible | ControlId::BtnHotkeyToggleExpand) {
+        if !matches!(hit, ControlId::BtnHotkeyToggleVisible | ControlId::BtnHotkeyToggleExpand | ControlId::BtnHotkeyToggleSearch) {
             self.recording_hotkey = None;
         }
 
@@ -2942,6 +3022,16 @@ impl SettingsWindow {
                 };
                 SettingsAction::None
             }
+            ControlId::BtnHotkeyToggleSearch => {
+                self.focused_input = None;
+                self.search_focused = false;
+                self.recording_hotkey = if self.recording_hotkey == Some(HotkeySlot::ToggleSearch) {
+                    None
+                } else {
+                    Some(HotkeySlot::ToggleSearch)
+                };
+                SettingsAction::None
+            }
             ControlId::ToggleWidgetExpand => {
                 cfg.widget_expand_enabled = !cfg.widget_expand_enabled;
 
@@ -3184,6 +3274,76 @@ impl SettingsWindow {
                 }
                 logger::info("SETTINGS", &format!("Disk widget -> {}", next));
                 SettingsAction::ConfigChanged
+            }
+            ControlId::ToggleSearchWidget => {
+                let next = !cfg.search_widget_enabled;
+                cfg.set_widget_enabled(WidgetKind::Search, next);
+                if !next {
+                    self.close_dropdown();
+                    self.scroll_y = 0.0;
+                    self.search_edit_open = false;
+                    self.focused_input = None;
+                }
+                logger::info("SETTINGS", &format!("Search widget -> {}", next));
+                SettingsAction::ConfigChanged
+            }
+            ControlId::ToggleSearchFixedMode => {
+                cfg.search_fixed_mode = !cfg.search_fixed_mode;
+                logger::info("SETTINGS", &format!("Search fixed mode -> {}", cfg.search_fixed_mode));
+                SettingsAction::ConfigChanged
+            }
+            ControlId::BtnSearchSiteAdd => {
+                self.search_edit_open = true;
+                self.search_edit_idx = None;
+                self.search_kw_buf.clear();
+                self.search_name_buf.clear();
+                self.search_home_buf.clear();
+                self.search_fmt_buf.clear();
+                self.focused_input = Some(WeatherInputField::SearchKeyword);
+                self.input_caret = 0;
+                self.input_anchor = 0;
+                SettingsAction::None
+            }
+            ControlId::BtnSearchSiteSave => {
+                if self.save_search_site_editor(cfg) {
+                    cfg.save();
+                }
+                SettingsAction::ConfigChanged
+            }
+            ControlId::BtnSearchSiteCancel => {
+                self.search_edit_open = false;
+                self.search_edit_idx = None;
+                self.focused_input = None;
+                SettingsAction::None
+            }
+            ControlId::SearchSiteDelete(i) => {
+                if cfg.search_sites.get(i).is_some() {
+                    cfg.search_sites.remove(i);
+                    cfg.save();
+                }
+                SettingsAction::ConfigChanged
+            }
+            ControlId::SearchSiteDefault(i) => {
+                let sites = cfg.all_search_sites();
+                if let Some(site) = sites.get(i) {
+                    cfg.search_default_engine = site.keyword.clone();
+                    cfg.save();
+                }
+                SettingsAction::ConfigChanged
+            }
+            ControlId::SearchSiteEdit(i) => {
+                if let Some(site) = cfg.search_sites.get(i).cloned() {
+                    self.search_edit_open = true;
+                    self.search_edit_idx = Some(i);
+                    self.search_kw_buf = site.keyword.clone();
+                    self.search_name_buf = site.name.clone();
+                    self.search_home_buf = site.home_url.clone();
+                    self.search_fmt_buf = site.search_url_format.clone();
+                    self.focused_input = Some(WeatherInputField::SearchKeyword);
+                    self.input_caret = 0;
+                    self.input_anchor = 0;
+                }
+                SettingsAction::None
             }
             ControlId::BtnCalendarToggleComposer => {
                 self.cal_composer_open = !self.cal_composer_open;
@@ -3585,7 +3745,8 @@ impl SettingsWindow {
                 | SettingsTab::WidgetClock
                 | SettingsTab::WidgetAiQuota
                 | SettingsTab::WidgetFileRelay
-                | SettingsTab::WidgetDisk => {
+                | SettingsTab::WidgetDisk
+                | SettingsTab::WidgetSearch => {
                     let kind = match tab {
                         SettingsTab::WidgetResource => WidgetKind::Resource,
                         SettingsTab::WidgetNetwork => WidgetKind::Network,
@@ -3596,6 +3757,7 @@ impl SettingsWindow {
                         SettingsTab::WidgetClock => WidgetKind::Clock,
                         SettingsTab::WidgetFileRelay => WidgetKind::FileRelay,
                         SettingsTab::WidgetDisk => WidgetKind::Disk,
+                        SettingsTab::WidgetSearch => WidgetKind::Search,
                         _ => WidgetKind::AiQuota,
                     };
                     5 + cfg.sidebar_order.iter().position(|k| *k == kind).unwrap_or(kind.index())
@@ -3614,7 +3776,7 @@ impl SettingsWindow {
             if r.y + r.h <= 48.0 || r.y >= SETTINGS_H_DIP - 10.0 { continue; }
             fill_rr(&self.dc, r, 6.0, if self.hovered == Some(ControlId::SearchResult(*index)) { theme.hover_bg } else { theme.card_bg });
             draw_text_s(&self.dc, title, &self.fmt_row_title, Rect { x: r.x + 12.0, y: r.y + 4.0, w: r.w - 24.0, h: 22.0 }, theme.text_primary);
-            let page = match tab { SettingsTab::General => "通用设置", SettingsTab::Appearance => "外观与材质", SettingsTab::Media => "媒体与待机", SettingsTab::Layout => "布局与交互", SettingsTab::About => "性能与关于", SettingsTab::WidgetResource => "资源监控", SettingsTab::WidgetNetwork => "网络监控", SettingsTab::WidgetWeather => "实时天气", SettingsTab::WidgetClipboard => "剪贴板", SettingsTab::WidgetBattery => "设备电量", SettingsTab::WidgetCalendar => "日历日程", SettingsTab::WidgetClock => "时钟计时", SettingsTab::WidgetAiQuota => "Agent 监控", SettingsTab::WidgetFileRelay => "文件中转站", SettingsTab::WidgetDisk => "磁盘空间" };
+            let page = match tab { SettingsTab::General => "通用设置", SettingsTab::Appearance => "外观与材质", SettingsTab::Media => "媒体与待机", SettingsTab::Layout => "布局与交互", SettingsTab::About => "性能与关于", SettingsTab::WidgetResource => "资源监控", SettingsTab::WidgetNetwork => "网络监控", SettingsTab::WidgetWeather => "实时天气", SettingsTab::WidgetClipboard => "剪贴板", SettingsTab::WidgetBattery => "设备电量", SettingsTab::WidgetCalendar => "日历日程", SettingsTab::WidgetClock => "时钟计时", SettingsTab::WidgetAiQuota => "Agent 监控", SettingsTab::WidgetFileRelay => "文件中转站", SettingsTab::WidgetDisk => "磁盘空间", SettingsTab::WidgetSearch => "搜索" };
             draw_text_s(&self.dc, &format!("{} · {}", crate::i18n::tr(page), crate::i18n::tr(desc)), &self.fmt_row_sub, Rect { x: r.x + 12.0, y: r.y + 27.0, w: r.w - 24.0, h: 20.0 }, theme.text_muted);
             self.zones.push(HitZone { id: ControlId::SearchResult(*index), rect: Rect { y: r.y.max(48.0), h: (r.y+r.h).min(SETTINGS_H_DIP-10.0)-r.y.max(48.0), ..r } });
         }
@@ -3676,6 +3838,7 @@ impl SettingsWindow {
                 WidgetKind::AiQuota => (SettingsTab::WidgetAiQuota, IconKind::Sparkles),
                 WidgetKind::FileRelay => (SettingsTab::WidgetFileRelay, IconKind::Folder),
                 WidgetKind::Disk => (SettingsTab::WidgetDisk, IconKind::HardDrive),
+                WidgetKind::Search => (SettingsTab::WidgetSearch, IconKind::Search),
             };
             let lifted = self.sidebar.floating == Some(kind) && self.sidebar.lift > 0.0;
             let nr = Rect { x: RAIL_ITEM_X, y: self.sidebar.y[kind.index()], w: RAIL_ITEM_W, h: sidebar::ROW_H };
@@ -4021,6 +4184,9 @@ impl SettingsWindow {
                 }
                 SettingsTab::WidgetDisk => {
                     self.render_disk_widget_tab(content_x, content_w, cfg, &theme);
+                }
+                SettingsTab::WidgetSearch => {
+                    self.render_search_widget_tab(content_x, content_w, cfg, &theme);
                 }
             }
 
@@ -5329,7 +5495,7 @@ impl SettingsWindow {
         let card_mon_h = row_h;
         let card1_h = row_h * 4.0;
         let card2_h = row_h * (width_row + 3.0);
-        let card3_h = row_h * 2.0;
+        let card3_h = row_h * 3.0;
 
         let view_top = 52.0;
         let view_bottom = SETTINGS_H_DIP - 8.0;
@@ -5635,6 +5801,16 @@ impl SettingsWindow {
                 "全局快捷键一键呼出展开卡片或收起胶囊",
                 cfg.hotkey_toggle_expand.as_str(),
                 self.hotkey_conflict_expand,
+            ),
+            (
+                HotkeySlot::ToggleSearch,
+                ControlId::BtnHotkeyToggleSearch,
+                ResetField::HotkeyToggleSearch,
+                IconKind::Search,
+                "搜索栏",
+                "全局快捷键呼出搜索栏，输入关键词快速搜索",
+                cfg.hotkey_toggle_search.as_str(),
+                self.hotkey_conflict_search,
             ),
         ];
         for (i, (slot, ctrl_id, reset_f, icon, title, sub, raw_hk, conflict)) in
@@ -6606,9 +6782,10 @@ impl SettingsWindow {
         self.recording_hotkey.is_some()
     }
 
-    pub fn set_hotkey_conflicts(&mut self, visible: bool, expand: bool) {
+    pub fn set_hotkey_conflicts(&mut self, visible: bool, expand: bool, search: bool) {
         self.hotkey_conflict_visible = visible;
         self.hotkey_conflict_expand = expand;
+        self.hotkey_conflict_search = search;
     }
 
     pub fn on_keydown(
@@ -6629,6 +6806,7 @@ impl SettingsWindow {
                 match slot {
                     HotkeySlot::ToggleVisible => cfg.hotkey_toggle_visible.clear(),
                     HotkeySlot::ToggleExpand => cfg.hotkey_toggle_expand.clear(),
+                    HotkeySlot::ToggleSearch => cfg.hotkey_toggle_search.clear(),
                 }
                 self.recording_hotkey = None;
                 return (true, true);
@@ -6643,13 +6821,28 @@ impl SettingsWindow {
                         if cfg.hotkey_toggle_expand == canon {
                             cfg.hotkey_toggle_expand.clear();
                         }
+                        if cfg.hotkey_toggle_search == canon {
+                            cfg.hotkey_toggle_search.clear();
+                        }
                         cfg.hotkey_toggle_visible = canon;
                     }
                     HotkeySlot::ToggleExpand => {
                         if cfg.hotkey_toggle_visible == canon {
                             cfg.hotkey_toggle_visible.clear();
                         }
+                        if cfg.hotkey_toggle_search == canon {
+                            cfg.hotkey_toggle_search.clear();
+                        }
                         cfg.hotkey_toggle_expand = canon;
+                    }
+                    HotkeySlot::ToggleSearch => {
+                        if cfg.hotkey_toggle_visible == canon {
+                            cfg.hotkey_toggle_visible.clear();
+                        }
+                        if cfg.hotkey_toggle_expand == canon {
+                            cfg.hotkey_toggle_expand.clear();
+                        }
+                        cfg.hotkey_toggle_search = canon;
                     }
                 }
                 self.recording_hotkey = None;
@@ -6750,6 +6943,15 @@ impl SettingsWindow {
                 } else if field == WeatherInputField::ClockCityQuery {
                     self.focused_input = None;
                     (true, false)
+                } else if matches!(
+                    field,
+                    WeatherInputField::SearchKeyword
+                        | WeatherInputField::SearchName
+                        | WeatherInputField::SearchHome
+                        | WeatherInputField::SearchFormat
+                ) {
+                    let saved = self.save_search_site_editor(cfg);
+                    (true, saved)
                 } else if matches!(
                     field,
                     WeatherInputField::CalendarTitle
@@ -6945,6 +7147,10 @@ impl SettingsWindow {
             WeatherInputField::CalendarEndTime => self.cal_end_time_buf.clone(),
             WeatherInputField::GameModeProcesses => cfg.game_mode_processes.clone(),
             WeatherInputField::ClockCityQuery => self.clock_city_query_buf.clone(),
+            WeatherInputField::SearchKeyword => self.search_kw_buf.clone(),
+            WeatherInputField::SearchName => self.search_name_buf.clone(),
+            WeatherInputField::SearchHome => self.search_home_buf.clone(),
+            WeatherInputField::SearchFormat => self.search_fmt_buf.clone(),
         }
     }
 
@@ -6960,7 +7166,50 @@ impl SettingsWindow {
             WeatherInputField::CalendarTime | WeatherInputField::CalendarEndTime => (5, false),
             WeatherInputField::GameModeProcesses => (512, true),
             WeatherInputField::ClockCityQuery => (32, false),
+            WeatherInputField::SearchKeyword => (24, false),
+            WeatherInputField::SearchName => (48, false),
+            WeatherInputField::SearchHome => (512, false),
+            WeatherInputField::SearchFormat => (512, false),
         }
+    }
+
+    /// Validate + persist the search-site editor buffers into cfg.
+    /// Returns true when cfg changed (caller saves).
+    fn save_search_site_editor(&mut self, cfg: &mut AppConfig) -> bool {
+        let keyword = self.search_kw_buf.trim().to_lowercase();
+        let name = self.search_name_buf.trim().to_string();
+        let home = crate::search::normalize_url(&self.search_home_buf);
+        let fmt = self.search_fmt_buf.trim().to_string();
+        if keyword.is_empty() || home.is_empty() {
+            return false;
+        }
+        let site = crate::search::SearchSite {
+            keyword: keyword.clone(),
+            name: if name.is_empty() { keyword.clone() } else { name },
+            home_url: home,
+            search_url_format: fmt,
+            builtin: false,
+        };
+        let changed = match self.search_edit_idx {
+            Some(i) if cfg.search_sites.get(i).is_some() => {
+                cfg.search_sites[i] = site;
+                true
+            }
+            _ => {
+                // Reject duplicates of built-ins / existing keywords.
+                if cfg.all_search_sites().iter().any(|st| st.keyword.eq_ignore_ascii_case(&keyword)) {
+                    return false;
+                }
+                cfg.search_sites.push(site);
+                true
+            }
+        };
+        if changed {
+            self.search_edit_open = false;
+            self.search_edit_idx = None;
+            self.focused_input = None;
+        }
+        changed
     }
 
     fn input_char_allowed(field: WeatherInputField, ch: char) -> bool {
@@ -7004,6 +7253,10 @@ impl SettingsWindow {
                 if c { self.clock_city_scroll = 0; }
                 c
             }
+            WeatherInputField::SearchKeyword => f(&mut self.search_kw_buf, &mut caret, &mut anchor),
+            WeatherInputField::SearchName => f(&mut self.search_name_buf, &mut caret, &mut anchor),
+            WeatherInputField::SearchHome => f(&mut self.search_home_buf, &mut caret, &mut anchor),
+            WeatherInputField::SearchFormat => f(&mut self.search_fmt_buf, &mut caret, &mut anchor),
         };
         self.input_caret = caret;
         self.input_anchor = anchor;
@@ -7043,6 +7296,23 @@ impl SettingsWindow {
         cfg: &mut AppConfig,
     ) -> (bool, bool) {
         self.mutate_input_buf(field, cfg, text_delete_forward)
+    }
+
+    fn measure_text_s_width(&self, text: &str, fmt: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        crate::gfx::with_utf16(text, |wide| unsafe {
+            let layout = self
+                .dwrite_factory
+                .CreateTextLayout(wide, fmt, Self::INPUT_LAYOUT_MAX_W, 24.0)
+                .ok()?;
+            let mut metrics =
+                windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut metrics).ok()?;
+            Some::<f32>(metrics.widthIncludingTrailingWhitespace)
+        })
+        .unwrap_or(0.0)
     }
 
     const INPUT_LAYOUT_MAX_W: f32 = 32768.0;
@@ -8474,6 +8744,336 @@ impl SettingsWindow {
 
         y += group_card.h + 12.0;
         self.render_widget_order_card(cx, y, cw, WidgetKind::Disk, cfg, theme);
+        self.max_scroll_y = 0.0;
+        self.scroll_y = 0.0;
+    }
+
+    fn render_search_widget_tab(
+        &mut self,
+        cx: f32,
+        cw: f32,
+        cfg: &AppConfig,
+        theme: &Theme,
+    ) {
+        draw_text_s(
+            &self.dc,
+            "搜索",
+            &self.fmt_page_title,
+            Rect { x: cx, y: 12.0, w: cw, h: 28.0 },
+            theme.text_primary,
+        );
+
+        let row_h = 56.0;
+        let card1 = Rect { x: cx, y: 52.0, w: cw, h: row_h };
+        draw_card(&self.dc, card1, theme);
+        let show_expand_dd = cfg.widget_expand_enabled && cfg.search_widget_enabled;
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            card1,
+            IconKind::Search,
+            "开启搜索",
+            "按搜索快捷键呼出搜索栏；输入关键词前缀可直达常用站点",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            if show_expand_dd { 174.0 } else { 88.0 },
+        );
+        let toggle = Rect {
+            x: card1.x + card1.w - 78.0,
+            y: card1.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        if show_expand_dd {
+            let w = self.dropdown_width(DropdownKind::SearchExpandMode, 140.0);
+            let dd_exp = Rect { x: toggle.x - 8.0 - w, y: card1.y + (row_h - 24.0) * 0.5, w, h: 24.0 };
+            self.draw_inline_dropdown(
+                dd_exp,
+                DropdownKind::SearchExpandMode,
+                cfg.search_expand_mode.label_zh(),
+                None,
+                theme,
+            );
+        }
+        self.zones.push(HitZone { id: ControlId::ToggleSearchWidget, rect: toggle });
+        draw_toggle(
+            &self.dc,
+            toggle,
+            cfg.search_widget_enabled,
+            self.hovered == Some(ControlId::ToggleSearchWidget),
+            theme,
+        );
+        self.push_reset_btn(card1, ResetField::SearchWidgetEnabled, cfg, theme);
+
+        if !cfg.search_widget_enabled {
+            self.max_scroll_y = 0.0;
+            self.scroll_y = 0.0;
+            return;
+        }
+
+        let mut y = card1.y + card1.h + 12.0;
+
+        // --- Appearance group ---
+        let group_h = row_h * 3.0;
+        let group_card = Rect { x: cx, y, w: cw, h: group_h };
+        draw_card(&self.dc, group_card, theme);
+
+        let r0 = Rect { x: cx, y, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            r0,
+            IconKind::Search,
+            "固定宽度搜索栏",
+            "开启后搜索栏为固定宽度；关闭时随输入长度自动伸缩",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            88.0,
+        );
+        let t_fixed = Rect {
+            x: r0.x + r0.w - 78.0,
+            y: r0.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        self.zones.push(HitZone { id: ControlId::ToggleSearchFixedMode, rect: t_fixed });
+        draw_toggle(
+            &self.dc,
+            t_fixed,
+            cfg.search_fixed_mode,
+            self.hovered == Some(ControlId::ToggleSearchFixedMode),
+            theme,
+        );
+        self.push_reset_btn(r0, ResetField::SearchFixedMode, cfg, theme);
+
+        let r1 = Rect { x: cx, y: y + row_h, w: cw, h: row_h };
+        let icon_label = match cfg.search_icon_mode_parsed() {
+            crate::search::SearchIconMode::FollowEngine => "跟随搜索引擎图标",
+            crate::search::SearchIconMode::Unified => "统一搜索图标",
+        };
+        self.draw_dropdown_row(
+            r1,
+            IconKind::Style,
+            "左侧图标",
+            "图标跟随当前搜索引擎，或始终显示统一搜索图标",
+            DropdownKind::SearchIconMode,
+            icon_label,
+            None,
+            None,
+            cfg,
+            theme,
+        );
+
+        // Default engine: chips row (wrap into up to 2 lines).
+        let r2 = Rect { x: cx, y: y + row_h * 2.0, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            r2,
+            IconKind::Expand,
+            "默认搜索引擎",
+            "未输入前缀时使用的站点",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            0.0,
+        );
+        let sites = cfg.all_search_sites();
+        let default_idx = cfg.search_default_index();
+        let mut chip_x = cx + 14.0;
+        let chip_y = r2.y + row_h - 30.0;
+        for (i, site) in sites.iter().enumerate() {
+            let label = format!("{} {}", site.keyword, site.name);
+            let tw = self.measure_text_s_width(&label, &self.fmt_tag);
+            let chip_w = (tw + 22.0).clamp(52.0, 150.0);
+            if chip_x + chip_w > cx + cw - 14.0 {
+                break;
+            }
+            let chip = Rect { x: chip_x, y: chip_y, w: chip_w, h: 22.0 };
+            let active = i == default_idx;
+            let hovered = self.hovered == Some(ControlId::SearchSiteDefault(i));
+            fill_rr(
+                &self.dc,
+                chip,
+                11.0,
+                if active {
+                    theme.accent
+                } else if hovered {
+                    theme.hover_bg
+                } else {
+                    theme.pill_bg
+                },
+            );
+            let col = if active { theme.text_primary } else { theme.text_secondary };
+            draw_text_s(&self.dc, &label, &self.fmt_tag, chip, col);
+            self.zones.push(HitZone { id: ControlId::SearchSiteDefault(i), rect: chip });
+            chip_x += chip_w + 8.0;
+        }
+
+        y += group_h + 12.0;
+
+        // --- Custom sites group ---
+        let sites_top = y;
+        let editor_h = if self.search_edit_open { 4.0 * 40.0 + 44.0 } else { 0.0 };
+        let list_h = (cfg.search_sites.len() as f32 * 40.0).max(40.0);
+        let header_h = 44.0;
+        let card_h = header_h + list_h + editor_h + 10.0;
+        let card = Rect { x: cx, y: sites_top, w: cw, h: card_h };
+        draw_card(&self.dc, card, theme);
+
+        let hdr = Rect { x: cx, y: sites_top, w: cw, h: header_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            hdr,
+            IconKind::Globe,
+            "自定义站点",
+            "添加自己的站点：填写关键词与网址，可选搜索地址格式（含 %s）",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            120.0,
+        );
+        let add_btn = Rect {
+            x: hdr.x + hdr.w - 38.0 - 104.0,
+            y: hdr.y + (header_h - 28.0) * 0.5,
+            w: 104.0,
+            h: 28.0,
+        };
+        self.zones.push(HitZone { id: ControlId::BtnSearchSiteAdd, rect: add_btn });
+        draw_action_button(
+            &self.dc,
+            &mut self.svg,
+            add_btn,
+            IconKind::Search,
+            "添加站点",
+            false,
+            self.hovered == Some(ControlId::BtnSearchSiteAdd),
+            theme,
+            &self.fmt_btn,
+        );
+
+        let mut row_y = sites_top + header_h;
+        if cfg.search_sites.is_empty() {
+            let empty_r = Rect { x: cx + 14.0, y: row_y, w: cw - 28.0, h: 40.0 };
+            draw_text_s(
+                &self.dc,
+                "暂无自定义站点",
+                &self.fmt_row_sub,
+                empty_r,
+                theme.text_muted,
+            );
+            row_y += 40.0;
+        }
+        for (i, site) in cfg.search_sites.iter().enumerate() {
+            let rr = Rect { x: cx, y: row_y, w: cw, h: 40.0 };
+            let kw_label = format!("{} ", site.keyword);
+            // keyword chip
+            let kw_w = (self.measure_text_s_width(&kw_label, &self.fmt_tag) + 16.0).clamp(36.0, 90.0);
+            let kw_chip = Rect { x: rr.x + 14.0, y: rr.y + 9.0, w: kw_w, h: 22.0 };
+            fill_rr(&self.dc, kw_chip, 6.0, theme.hover_bg);
+            draw_text_s(&self.dc, &kw_label, &self.fmt_tag, kw_chip, theme.accent);
+            let name_x = kw_chip.x + kw_w + 10.0;
+            let badge = if site.has_search() { "可搜索" } else { "直达" };
+            let badge_w = 44.0;
+            draw_text_s(
+                &self.dc,
+                &site.name,
+                &self.fmt_row_title,
+                Rect { x: name_x, y: rr.y + 4.0, w: (rr.x + rr.w - 38.0 - 88.0 - badge_w - name_x).max(60.0), h: 18.0 },
+                theme.text_primary,
+            );
+            draw_text_s(
+                &self.dc,
+                &site.home_url,
+                &self.fmt_row_sub,
+                Rect { x: name_x, y: rr.y + 22.0, w: (rr.x + rr.w - 38.0 - 88.0 - badge_w - name_x).max(60.0), h: 16.0 },
+                theme.text_muted,
+            );
+            let badge_r = Rect { x: rr.x + rr.w - 38.0 - 88.0 - badge_w, y: rr.y + 10.0, w: badge_w, h: 20.0 };
+            fill_rr(&self.dc, badge_r, 10.0, theme.pill_bg);
+            draw_text_s(&self.dc, badge, &self.fmt_tag, badge_r, theme.text_secondary);
+
+            let edit_r = Rect { x: badge_r.x + badge_w + 6.0, y: rr.y + 6.0, w: 30.0, h: 28.0 };
+            self.zones.push(HitZone { id: ControlId::SearchSiteEdit(i), rect: edit_r });
+            draw_action_button(
+                &self.dc,
+                &mut self.svg,
+                edit_r,
+                IconKind::Settings,
+                "",
+                false,
+                self.hovered == Some(ControlId::SearchSiteEdit(i)),
+                theme,
+                &self.fmt_btn,
+            );
+            let del_r = Rect { x: edit_r.x + 34.0, y: rr.y + 6.0, w: 30.0, h: 28.0 };
+            self.zones.push(HitZone { id: ControlId::SearchSiteDelete(i), rect: del_r });
+            draw_danger_button(
+                &self.dc,
+                &mut self.svg,
+                del_r,
+                IconKind::Close,
+                "",
+                self.hovered == Some(ControlId::SearchSiteDelete(i)),
+                theme,
+                &self.fmt_btn,
+            );
+            row_y += 40.0;
+        }
+
+        // Site editor.
+        if self.search_edit_open {
+            let ed_top = row_y + 6.0;
+            let fields: [(WeatherInputField, &str, &str, f32); 4] = [
+                (WeatherInputField::SearchKeyword, "关键词（如 yt）", &self.search_kw_buf.clone(), 150.0),
+                (WeatherInputField::SearchName, "名称（如 YouTube）", &self.search_name_buf.clone(), 220.0),
+                (WeatherInputField::SearchHome, "主页地址（如 https://example.com/）", &self.search_home_buf.clone(), 330.0),
+                (WeatherInputField::SearchFormat, "搜索地址格式（含 %s，留空直达）", &self.search_fmt_buf.clone(), 330.0),
+            ];
+            for (fi, (field, placeholder, val, wdt)) in fields.iter().enumerate() {
+                let fr = Rect {
+                    x: cx + 14.0,
+                    y: ed_top + fi as f32 * 40.0,
+                    w: *wdt,
+                    h: 30.0,
+                };
+                self.draw_editable_input_box(fr, *field, val, placeholder, false, 0.0, theme, theme.pill_bg);
+            }
+            let btn_y = ed_top + 4.0 * 40.0;
+            let save_btn = Rect { x: cx + 14.0, y: btn_y, w: 104.0, h: 28.0 };
+            self.zones.push(HitZone { id: ControlId::BtnSearchSiteSave, rect: save_btn });
+            draw_action_button(
+                &self.dc,
+                &mut self.svg,
+                save_btn,
+                IconKind::Check,
+                "保存",
+                true,
+                self.hovered == Some(ControlId::BtnSearchSiteSave),
+                theme,
+                &self.fmt_btn,
+            );
+            let cancel_btn = Rect { x: save_btn.x + save_btn.w + 10.0, y: btn_y, w: 84.0, h: 28.0 };
+            self.zones.push(HitZone { id: ControlId::BtnSearchSiteCancel, rect: cancel_btn });
+            draw_action_button(
+                &self.dc,
+                &mut self.svg,
+                cancel_btn,
+                IconKind::Close,
+                "取消",
+                false,
+                self.hovered == Some(ControlId::BtnSearchSiteCancel),
+                theme,
+                &self.fmt_btn,
+            );
+            row_y = btn_y + 34.0;
+        }
+
+        y = sites_top + card_h + 12.0;
+        self.render_widget_order_card(cx, y, cw, WidgetKind::Search, cfg, theme);
         self.max_scroll_y = 0.0;
         self.scroll_y = 0.0;
     }

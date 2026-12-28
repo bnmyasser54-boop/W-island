@@ -21,7 +21,7 @@ extern "system" {
     fn GlobalFree(hmem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
 }
 
-pub(super) fn read_clipboard_unicode() -> Option<String> {
+pub(crate) fn read_clipboard_unicode() -> Option<String> {
     unsafe {
         if OpenClipboard(std::ptr::null_mut()) == 0 {
             return None;
@@ -54,7 +54,7 @@ pub(super) fn read_clipboard_unicode() -> Option<String> {
     }
 }
 
-pub(super) fn write_clipboard_unicode(text: &str) {
+pub(crate) fn write_clipboard_unicode(text: &str) {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     wide.push(0);
     let bytes = wide.len() * std::mem::size_of::<u16>();

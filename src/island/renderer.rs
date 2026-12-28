@@ -1108,6 +1108,7 @@ pub struct IslandRenderer {
     fmt_toast_body: IDWriteTextFormat,
     fmt_toast_app: IDWriteTextFormat,
     fmt_toast_time: IDWriteTextFormat,
+    fmt_search: IDWriteTextFormat,
 
     dpi: f32,
     blur_effect: Option<ID2D1Effect>,
@@ -1139,6 +1140,16 @@ pub struct IslandRenderer {
     toast_measured_right_w: f32,
     idle_clock_measure_text: String,
     idle_clock_measured_w: f32,
+    // Search bar state
+    search_measure_text: String,
+    search_measure_w: f32,
+    search_favicon_store: crate::search::FaviconStore,
+    search_favicon_inflight: std::collections::HashSet<String>,
+    search_favicon_host: String,
+    search_favicon_bitmap: Option<ID2D1Bitmap1>,
+    search_favicon_bitmap_host: String,
+    search_icon_clip_key: (i32, i32, i32, i32, i32),
+    search_icon_clip_geo: Option<windows::Win32::Graphics::Direct2D::ID2D1RoundedRectangleGeometry>,
     accent_rgb: [f32; 3],
     cover_glow_transition: f32,
     background_glow: Option<([u32; 4], ID2D1RadialGradientBrush)>,
@@ -1283,6 +1294,14 @@ impl IslandRenderer {
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             true,
         )?;
+        let fmt_search = gpu.create_text_format(
+            font,
+            13.0,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        )?;
         let fmt_toast_app = gpu.create_text_format(
             font,
             11.0,
@@ -1317,6 +1336,7 @@ impl IslandRenderer {
             fmt_timeline_unavailable,
             fmt_toast_title,
             fmt_toast_body,
+            fmt_search,
             fmt_toast_app,
             fmt_toast_time,
             dpi,
@@ -1348,6 +1368,15 @@ impl IslandRenderer {
             toast_measured_right_w: 44.0,
             idle_clock_measure_text: String::new(),
             idle_clock_measured_w: 0.0,
+            search_measure_text: String::new(),
+            search_measure_w: 0.0,
+            search_favicon_store: crate::search::new_favicon_store(),
+            search_favicon_inflight: std::collections::HashSet::new(),
+            search_favicon_host: String::new(),
+            search_favicon_bitmap: None,
+            search_favicon_bitmap_host: String::new(),
+            search_icon_clip_key: (-1, -1, -1, -1, -1),
+            search_icon_clip_geo: None,
             accent_rgb: NEUTRAL_ACCENT,
             cover_glow_transition: 0.0,
             background_glow: None,
@@ -1420,6 +1449,229 @@ impl IslandRenderer {
         self.idle_clock_measure_text = clock;
         self.idle_clock_measured_w = pill_w;
         pill_w
+    }
+
+    /// Visible search text (keyword prefix consumed) + its measured width,
+    /// used to size the minimal search pill. Returns (display_text, width).
+    pub fn measure_search_text_width(
+        &mut self,
+        gpu: &GpuContext,
+        text: &str,
+        sites: &[crate::search::SearchSite],
+    ) -> f32 {
+        if self.search_measure_text == text && self.search_measure_w > 0.0 {
+            return self.search_measure_w;
+        }
+        let display = crate::search::display_text(text, sites);
+        let w = if display.trim().is_empty() {
+            0.0
+        } else {
+            Self::measure_text_width_with_format(gpu, &self.fmt_search, &display)
+        };
+        self.search_measure_text = text.to_string();
+        self.search_measure_w = w;
+        w
+    }
+
+    /// Kick off (once) a background favicon fetch for `host` and, when the
+    /// bytes are ready, decode+upload them. Returns the bitmap when ready.
+    fn sync_search_favicon(
+        &mut self,
+        dc: &ID2D1DeviceContext5,
+        host: &str,
+    ) -> Option<ID2D1Bitmap1> {
+        if host.is_empty() {
+            self.search_favicon_host.clear();
+            self.search_favicon_bitmap = None;
+            self.search_favicon_bitmap_host.clear();
+            return None;
+        }
+        if self.search_favicon_bitmap_host == host {
+            return self.search_favicon_bitmap.clone();
+        }
+        if self.search_favicon_host != host {
+            self.search_favicon_host = host.to_string();
+            self.search_favicon_bitmap = None;
+            self.search_favicon_bitmap_host.clear();
+        }
+        // Already fetched?
+        let ready = {
+            let store = self.search_favicon_store.lock().ok()?;
+            store.get(host).cloned()
+        };
+        if let Some(opt_bytes) = ready {
+            if let Some(bytes) = opt_bytes {
+                if let Ok(art) = crate::gfx::album_art::AlbumArt::decode_with_max_edge(&bytes, 96) {
+                    if let Ok(bmp) = art.upload(dc) {
+                        self.search_favicon_bitmap = Some(bmp.clone());
+                        self.search_favicon_bitmap_host = host.to_string();
+                        return Some(bmp);
+                    }
+                }
+            }
+            // Fetch failed (None) — remember so we do not retry every frame.
+            self.search_favicon_bitmap_host = host.to_string();
+            self.search_favicon_bitmap = None;
+            return None;
+        }
+        // Not in store yet: launch a background fetch once.
+        if !self.search_favicon_inflight.contains(host) {
+            self.search_favicon_inflight.insert(host.to_string());
+            let host_owned = host.to_string();
+            let store = self.search_favicon_store.clone();
+            std::thread::spawn(move || {
+                let bytes = crate::search::read_cached_favicon(&host_owned).or_else(|| {
+                    crate::search::fetch_favicon(
+                        &host_owned,
+                        &std::sync::atomic::AtomicBool::new(false),
+                    )
+                });
+                match bytes {
+                    Some(b) => {
+                        crate::search::write_cached_favicon(&host_owned, &b);
+                        if let Ok(mut m) = store.lock() {
+                            m.insert(host_owned.clone(), Some(std::sync::Arc::new(b)));
+                        }
+                    }
+                    None => {
+                        if let Ok(mut m) = store.lock() {
+                            m.insert(host_owned.clone(), None);
+                        }
+                    }
+                }
+            });
+        }
+        None
+    }
+
+    fn draw_search_bar(
+        &mut self,
+        dc: &ID2D1DeviceContext5,
+        cfg: &AppConfig,
+        pill: Rect,
+        frame: &crate::island::SearchFrame,
+    ) {
+        let is_dark = cfg.is_dark_effective();
+        let text_col = if is_dark {
+            rgba(0.96, 0.96, 0.97, 1.0)
+        } else {
+            rgba(0.08, 0.08, 0.10, 1.0)
+        };
+        let muted_col = if is_dark {
+            rgba(0.96, 0.96, 0.97, 0.45)
+        } else {
+            rgba(0.08, 0.08, 0.10, 0.45)
+        };
+        let accent = self.accent_rgb;
+        let cy = pill.y + pill.h * 0.5;
+
+        // Resolve the active site from the raw text.
+        let resolved = crate::search::parse_query(&frame.text, &frame.sites, frame.default_idx);
+        let display = crate::search::display_text(&frame.text, &frame.sites);
+        let caret_disp = crate::search::display_caret(&frame.text, frame.caret, &frame.sites);
+
+        // --- Left icon (20x20 at x+10) ---
+        let icon_size = 20.0;
+        let icon_rect = Rect {
+            x: pill.x + 10.0,
+            y: cy - icon_size * 0.5,
+            w: icon_size,
+            h: icon_size,
+        };
+        let mut drew_favicon = false;
+        if frame.icon_follow {
+            if let Some((site, _)) = resolved {
+                let host = site.host();
+                if !host.is_empty() {
+                    if let Some(bmp) = self.sync_search_favicon(dc, &host) {
+                        let key = (
+                            (icon_rect.x * 8.0).round() as i32,
+                            (icon_rect.y * 8.0).round() as i32,
+                            (icon_rect.w * 8.0).round() as i32,
+                            (icon_rect.h * 8.0).round() as i32,
+                            (5.0f32 * 8.0).round() as i32,
+                        );
+                        if key != self.search_icon_clip_key || self.search_icon_clip_geo.is_none() {
+                            self.search_icon_clip_geo =
+                                build_rounded_rect_geometry(dc, icon_rect, 5.0).ok();
+                            self.search_icon_clip_key = key;
+                        }
+                        if let Some(geo) = self.search_icon_clip_geo.clone() {
+                            let mut params = rounded_clip(icon_rect, &geo, 1.0);
+                            let size = bmp.GetSize();
+                            let source = square_crop(size.width, size.height);
+                            unsafe {
+                                dc.PushLayer(&params, None);
+                                dc.DrawBitmap(
+                                    &bmp,
+                                    Some(&icon_rect.d2d()),
+                                    1.0,
+                                    windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR,
+                                    Some(&source),
+                                    None,
+                                );
+                                dc.PopLayer();
+                            }
+                            std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+                            drew_favicon = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !drew_favicon {
+            // Unified app search glyph (also the fallback while loading).
+            let accent_hex: u32 = if is_dark { 0x7FC4F5 } else { 0x0A7BC4 };
+            let _ = accent;
+            self.svg.draw(
+                dc,
+                IconKind::Search,
+                icon_rect.x + icon_size * 0.5,
+                cy,
+                17.0,
+                accent_hex,
+                0.95,
+            );
+        }
+
+        // --- Text ---
+        let text_x = pill.x + 40.0;
+        let avail_w = (pill.x + pill.w - 14.0 - text_x).max(24.0);
+        let text_rect = Rect {
+            x: text_x,
+            y: pill.y + 2.0,
+            w: avail_w,
+            h: pill.h - 4.0,
+        };
+        let shown = if display.trim().is_empty() {
+            crate::i18n::tr("搜索…")
+        } else {
+            &display
+        };
+        let col = if display.trim().is_empty() { muted_col } else { text_col };
+        draw_text_no_snap(dc, shown, &self.fmt_search, text_rect.d2d(), {
+            self.solid_brush.SetColor(&col);
+            &self.solid_brush
+        });
+
+        // --- Caret ---
+        if frame.caret_visible && !display.is_empty() {
+            let before: String = display.chars().take(caret_disp).collect();
+            let before_w = text_measure_raw(dc, &before, &self.fmt_search);
+            let caret_x = text_x + before_w;
+            unsafe {
+                self.solid_brush.SetColor(&text_col);
+                dc.FillRectangle(
+                    &D2D_RECT_F {
+                        left: caret_x,
+                        top: cy - 8.5,
+                        right: caret_x + 1.4,
+                        bottom: cy + 8.5,
+                    },
+                    &self.solid_brush,
+                );
+            }
+        }
     }
 
     pub fn measure_toast_width(&mut self, gpu: &GpuContext, notif: &ToastNotification) -> f32 {
@@ -2508,6 +2760,7 @@ impl IslandRenderer {
         side_geometry: Option<&ID2D1Geometry>,
         liquid_glass_prepass: bool,
         motion_enabled: bool,
+        search: Option<&crate::island::SearchFrame>,
         weather_bg_hook: Option<&mut dyn FnMut(Rect) -> bool>,
     ) {
         self.sync_toast_bitmaps(dc, toast);
@@ -3087,6 +3340,10 @@ impl IslandRenderer {
             }
             if let Some(notif) = toast {
                 renderer.draw_toast_content(dc, cfg, notif, pill);
+                return;
+            }
+            if let Some(frame) = search {
+                renderer.draw_search_bar(dc, cfg, pill, frame);
                 return;
             }
             if let Some(ref header) = side_header {
@@ -5825,6 +6082,26 @@ fn draw_text_no_snap(
     brush: &ID2D1SolidColorBrush,
 ) {
     crate::gfx::with_utf16(text, |wide| draw_text_utf16_no_snap(dc, wide, fmt, rect, brush));
+}
+
+/// Measure text width without trimming (for caret positioning).
+fn text_measure_raw(
+    dc: &ID2D1DeviceContext5,
+    text: &str,
+    fmt: &IDWriteTextFormat,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    crate::gfx::with_utf16(text, |wide| unsafe {
+        let factory = dc.GetFactory().ok()?;
+        let layout = factory.CreateTextLayout(wide, fmt, 10000.0, 28.0).ok()?;
+        let mut metrics =
+            windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+        layout.GetMetrics(&mut metrics).ok()?;
+        Some::<f32>(metrics.widthIncludingTrailingWhitespace)
+    })
+    .unwrap_or(0.0)
 }
 
 fn draw_text(

@@ -18,6 +18,7 @@ mod lyrics;
 mod physics;
 mod power;
 mod settings;
+mod search;
 mod smtc;
 mod system_events;
 mod toast;
@@ -57,7 +58,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTCLIENT, HTTRANSPARENT,
     HWND_TOPMOST, MA_NOACTIVATE, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
     SMTO_ABORTIFHUNG, SMTO_NORMAL, SWP_NOZORDER, SW_SHOW, WINDOWPOS, WM_ACTIVATE, WM_CLOSE,
-    WM_COMMAND, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_CHAR, WM_COMMAND, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
     WM_SYSKEYDOWN, WM_TIMER, WM_WINDOWPOSCHANGING,
@@ -667,7 +668,7 @@ fn open_or_focus_settings(app: &mut AppState) {
     match SettingsWindow::create(&app.gpu, &app.comp_host, &app.cfg, settings_wndproc, play_splash) {
         Ok(mut sw) => {
             app.settings_splash_shown = true;
-            sw.set_hotkey_conflicts(app.hotkeys.conflict_visible, app.hotkeys.conflict_expand);
+            sw.set_hotkey_conflicts(app.hotkeys.conflict_visible, app.hotkeys.conflict_expand, app.hotkeys.conflict_search);
             logger::info("SETTINGS", "Settings window opened");
             let snap = app.smtc.snapshot();
             sw.render(&app.gpu, &app.cfg, &snap, app.island.current_fps);
@@ -801,7 +802,10 @@ unsafe extern "system" fn island_wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_MOUSEACTIVATE {
-        return LRESULT(MA_NOACTIVATE as isize);
+        let searching = APP.with(|cell| {
+            cell.try_borrow().ok().and_then(|opt| opt.as_ref().map(|app| app.island.is_search_active())).unwrap_or(false)
+        });
+        return LRESULT(if searching { 1 } else { MA_NOACTIVATE as isize });
     }
 
     let mut handled = false;
@@ -1165,6 +1169,69 @@ unsafe extern "system" fn island_wndproc(
                 app.island.mark_dirty();
                 handled = true;
             }
+            WM_CHAR => {
+                if app.island.is_search_active() {
+                    let code = wparam.0 as u32;
+                    if (0x20..0x10000).contains(&code) {
+                        if let Some(ch) = char::from_u32(code) {
+                            if app.island.on_search_char(ch) {
+                                handled = true;
+                            }
+                        }
+                    }
+                    if let Some(url) = app.island.take_pending_search_url(&app.cfg) {
+                        let wide = windows::core::HSTRING::from(url.as_str());
+                        unsafe {
+                            ShellExecuteW(None, w!("open"), &wide, None, None, SW_SHOW);
+                        }
+                        logger::info("SEARCH", &format!("Opened {url}"));
+                    }
+                    if handled {
+                        let snap = app.smtc.snapshot();
+                        render_island(
+                            &mut app.island,
+                            &app.gpu,
+                            &app.cfg,
+                            &snap,
+                            &app.audio,
+                            app.active_lyric.as_deref(),
+                        );
+                    }
+                }
+            }
+            WM_KEYDOWN => {
+                if app.island.is_search_active() {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
+                    let ctrl = (unsafe { GetKeyState(VK_CONTROL.0 as i32) } as u16 & 0x8000) != 0;
+                    let shift = (unsafe { GetKeyState(VK_SHIFT.0 as i32) } as u16 & 0x8000) != 0;
+                    if app.island.on_search_keydown(wparam.0 as u32, ctrl, shift) {
+                        handled = true;
+                        if let Some(url) = app.island.take_pending_search_url(&app.cfg) {
+                            let wide = windows::core::HSTRING::from(url.as_str());
+                            unsafe {
+                                ShellExecuteW(None, w!("open"), &wide, None, None, SW_SHOW);
+                            }
+                            logger::info("SEARCH", &format!("Opened {url}"));
+                        }
+                        let snap = app.smtc.snapshot();
+                        render_island(
+                            &mut app.island,
+                            &app.gpu,
+                            &app.cfg,
+                            &snap,
+                            &app.audio,
+                            app.active_lyric.as_deref(),
+                        );
+                    }
+                }
+            }
+            WM_KILLFOCUS => {
+                if app.island.is_search_active() {
+                    app.island.close_search();
+                    app.island.mark_dirty();
+                    handled = true;
+                }
+            }
             WM_HOTKEY => {
                 let id = wparam.0 as i32;
                 let mut touched = false;
@@ -1175,6 +1242,19 @@ unsafe extern "system" fn island_wndproc(
                         "HOTKEY",
                         &format!("Toggle visible triggered -> hidden={}", app.cfg.hidden),
                     );
+                    touched = true;
+                } else if id == hotkey::HOTKEY_ID_TOGGLE_SEARCH {
+                    if app.cfg.hidden {
+                        app.cfg.hidden = false;
+                        app.cfg.save();
+                    }
+                    if app.cfg.search_widget_enabled {
+                        app.island.toggle_search();
+                        logger::info(
+                            "HOTKEY",
+                            &format!("Toggle search triggered -> active={}", app.island.is_search_active()),
+                        );
+                    }
                     touched = true;
                 } else if id == hotkey::HOTKEY_ID_TOGGLE_EXPAND {
                     if app.cfg.hidden {
@@ -1517,6 +1597,7 @@ unsafe extern "system" fn settings_wndproc(
                         sw.set_hotkey_conflicts(
                             app.hotkeys.conflict_visible,
                             app.hotkeys.conflict_expand,
+                            app.hotkeys.conflict_search,
                         );
                         let snap = app.smtc.snapshot();
                         app.lyrics.sync_media(&snap, &app.cfg);
@@ -1537,6 +1618,7 @@ unsafe extern "system" fn settings_wndproc(
                         sw.set_hotkey_conflicts(
                             app.hotkeys.conflict_visible,
                             app.hotkeys.conflict_expand,
+                            app.hotkeys.conflict_search,
                         );
                         let snap = app.smtc.snapshot();
                         sw.render(&app.gpu, &app.cfg, &snap, app.island.current_fps);
@@ -1593,6 +1675,7 @@ unsafe extern "system" fn settings_wndproc(
                         sw.set_hotkey_conflicts(
                             app.hotkeys.conflict_visible,
                             app.hotkeys.conflict_expand,
+                            app.hotkeys.conflict_search,
                         );
                         let snap = app.smtc.snapshot();
                         app.lyrics.sync_media(&snap, &app.cfg);

@@ -14,6 +14,7 @@ use crate::logger;
 
 pub const HOTKEY_ID_TOGGLE_VISIBLE: i32 = 0x5741;
 pub const HOTKEY_ID_TOGGLE_EXPAND: i32 = 0x5742;
+pub const HOTKEY_ID_TOGGLE_SEARCH: i32 = 0x5743;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HotkeySpec {
@@ -290,8 +291,10 @@ pub struct GlobalHotkeyManager {
     hwnd: HWND,
     reg_visible: Option<HotkeySpec>,
     reg_expand: Option<HotkeySpec>,
+    reg_search: Option<HotkeySpec>,
     pub conflict_visible: bool,
     pub conflict_expand: bool,
+    pub conflict_search: bool,
     suspended: bool,
 }
 
@@ -309,6 +312,7 @@ impl GlobalHotkeyManager {
         }
         let want_vis = HotkeySpec::parse(&cfg.hotkey_toggle_visible);
         let want_exp = HotkeySpec::parse(&cfg.hotkey_toggle_expand);
+        let want_sch = HotkeySpec::parse(&cfg.hotkey_toggle_search);
 
         if want_vis != self.reg_visible || (want_vis.is_some() && self.conflict_visible) {
             let mut old = self.reg_visible.take();
@@ -335,6 +339,19 @@ impl GlobalHotkeyManager {
                 }
             }
         }
+
+        if want_sch != self.reg_search || (want_sch.is_some() && self.conflict_search) {
+            let mut old = self.reg_search.take();
+            self.unregister_slot(HOTKEY_ID_TOGGLE_SEARCH, &mut old);
+            self.conflict_search = false;
+            if let Some(spec) = want_sch {
+                if self.register_slot(HOTKEY_ID_TOGGLE_SEARCH, spec, "toggle_search") {
+                    self.reg_search = Some(spec);
+                } else {
+                    self.conflict_search = true;
+                }
+            }
+        }
     }
 
     pub fn set_suspended(&mut self, suspended: bool, cfg: &AppConfig) {
@@ -354,8 +371,11 @@ impl GlobalHotkeyManager {
         self.unregister_slot(HOTKEY_ID_TOGGLE_VISIBLE, &mut vis);
         let mut exp = self.reg_expand.take();
         self.unregister_slot(HOTKEY_ID_TOGGLE_EXPAND, &mut exp);
+        let mut sch = self.reg_search.take();
+        self.unregister_slot(HOTKEY_ID_TOGGLE_SEARCH, &mut sch);
         self.conflict_visible = false;
         self.conflict_expand = false;
+        self.conflict_search = false;
     }
 
     fn register_slot(&self, id: i32, spec: HotkeySpec, label: &str) -> bool {

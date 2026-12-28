@@ -4,8 +4,8 @@ pub(super) const RELAY_HEADER_Y: f32 = 308.0;
 pub(super) const RELAY_TOP: f32 = 326.0;
 pub(super) const FEATURE_HEADER_Y: f32 = 400.0;
 pub(super) const FEATURE_TOP: f32 = 418.0;
-pub(super) const STEP: f32 = 32.0;
-pub(super) const ROW_H: f32 = 30.0;
+pub(super) const STEP: f32 = 30.0;
+pub(super) const ROW_H: f32 = 28.0;
 const GRIP_FADE_DURATION: f32 = 0.2;
 
 pub(super) struct Sidebar {
@@ -184,10 +184,11 @@ mod tests {
                 WidgetKind::Clock,
                 WidgetKind::AiQuota,
                 WidgetKind::Disk,
+                WidgetKind::Search,
                 WidgetKind::Resource
             ]
         );
-        assert_eq!(s.y[WidgetKind::Resource.index()], FEATURE_TOP + 7.0 * STEP);
+        assert_eq!(s.y[WidgetKind::Resource.index()], FEATURE_TOP + 8.0 * STEP);
         s.advance(1.0 / 60.0, None);
         assert!(s.y[WidgetKind::Network.index()] > FEATURE_TOP);
         s.finish();
