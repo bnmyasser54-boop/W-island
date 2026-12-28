@@ -8567,8 +8567,16 @@ impl SettingsWindow {
             theme.text_primary,
         );
 
+        let clip_top = 48.0;
+        let clip_h = SETTINGS_H_DIP - clip_top - 10.0;
         let row_h = 56.0;
-        let card1 = Rect { x: cx, y: 52.0, w: cw, h: row_h };
+        let card1 = Rect { x: cx, y: 52.0 - self.scroll_y, w: cw, h: row_h };
+        unsafe {
+            self.dc.PushAxisAlignedClip(
+                &Rect { x: cx - 2.0, y: clip_top, w: cw + 4.0, h: clip_h }.d2d(),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+        }
         draw_card(&self.dc, card1, theme);
         let show_expand_dd = cfg.widget_expand_enabled && cfg.file_relay_widget_enabled;
         draw_setting_row_header(
@@ -8815,11 +8823,13 @@ impl SettingsWindow {
                 dd_exp,
                 DropdownKind::SearchExpandMode,
                 cfg.search_expand_mode.label_zh(),
-                None,
+                Some((clip_top, SETTINGS_H_DIP)),
                 theme,
             );
         }
-        self.zones.push(HitZone { id: ControlId::ToggleSearchWidget, rect: toggle });
+        if toggle.y + toggle.h > clip_top && toggle.y < SETTINGS_H_DIP {
+            self.zones.push(HitZone { id: ControlId::ToggleSearchWidget, rect: toggle });
+        }
         draw_toggle(
             &self.dc,
             toggle,
@@ -8830,6 +8840,9 @@ impl SettingsWindow {
         self.push_reset_btn(card1, ResetField::SearchWidgetEnabled, cfg, theme);
 
         if !cfg.search_widget_enabled {
+            unsafe {
+                self.dc.PopAxisAlignedClip();
+            }
             self.max_scroll_y = 0.0;
             self.scroll_y = 0.0;
             return;
@@ -8989,7 +9002,7 @@ impl SettingsWindow {
             232.0,
         );
         let s_anim = Rect {
-            x: r1d.x + r1d.w - 38.0 - 128.0,
+            x: r1d.x + r1d.w - 226.0,
             y: r1d.y + (row_h - 24.0) * 0.5,
             w: 128.0,
             h: 24.0,
@@ -9005,7 +9018,7 @@ impl SettingsWindow {
             theme,
             &self.fmt_badge,
         );
-        self.push_reset_btn_clipped(r1d, ResetField::SearchAnimSpeed, cfg, theme, 0.0);
+        self.push_reset_btn(r1d, ResetField::SearchAnimSpeed, cfg, theme);
 
         // Default engine: header row + wrapped chips block below it.
         let r2 = Rect { x: cx, y: y + row_h * 5.0, w: cw, h: engine_block_h };
@@ -9218,8 +9231,13 @@ impl SettingsWindow {
 
         y = sites_top + card_h + 12.0;
         self.render_widget_order_card(cx, y, cw, WidgetKind::Search, cfg, theme);
-        self.max_scroll_y = 0.0;
-        self.scroll_y = 0.0;
+        let total_h = (y + 48.0) - card1.y;
+        unsafe {
+            self.dc.PopAxisAlignedClip();
+        }
+        self.max_scroll_y = (total_h - clip_h).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
+        self.draw_scrollbar_thumb(clip_top, clip_h, total_h.max(clip_h), theme);
     }
 
     fn render_calendar_widget_tab(
