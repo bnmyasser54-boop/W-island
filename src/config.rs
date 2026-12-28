@@ -187,7 +187,25 @@ pub enum ToastSound {
     Telegram,
     Crisp,
     Gentle,
+    /// The four notification sounds the prayer reminder also uses.
+    Notify1,
+    Notify2,
+    Notify3,
+    Notify4,
     Mute,
+}
+
+impl ToastSound {
+    /// Which of the shipped notification sounds this is, if any.
+    pub fn notify_index(self) -> Option<usize> {
+        match self {
+            Self::Notify1 => Some(0),
+            Self::Notify2 => Some(1),
+            Self::Notify3 => Some(2),
+            Self::Notify4 => Some(3),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +387,11 @@ pub struct AppConfig {
     pub bottom_offset: f32,
     pub expanded_width: f32,
     /// Width of the expanded media page (DIP).
+    /// Size of the expanded Prayer Times card (width, then height).
+    #[serde(default = "default_prayer_expanded_width")]
+    pub prayer_expanded_width: f32,
+    #[serde(default = "default_prayer_expanded_height")]
+    pub prayer_expanded_height: f32,
     #[serde(default = "default_media_expanded_width")]
     pub media_expanded_width: f32,
     /// Height of the expanded media page (DIP).
@@ -545,6 +568,8 @@ pub struct AppConfig {
     pub prayer_notify: bool,
     /// Minutes before the prayer for the early reminders (each one fires).
     pub prayer_reminders: Vec<u32>,
+    /// The early reminders among `prayer_reminders` that stay silent.
+    pub prayer_silent_reminders: Vec<u32>,
     /// Play a chime with the reminder.
     pub prayer_sound: bool,
     /// The chime (one of the alarm ringtones) and its volume.
@@ -618,6 +643,19 @@ fn default_search_card_width() -> f32 {
     520.0
 }
 
+pub const PRAYER_EXPANDED_WIDTH_MIN: f32 = 240.0;
+pub const PRAYER_EXPANDED_WIDTH_MAX: f32 = 900.0;
+pub const PRAYER_EXPANDED_HEIGHT_MIN: f32 = 120.0;
+pub const PRAYER_EXPANDED_HEIGHT_MAX: f32 = 420.0;
+
+fn default_prayer_expanded_width() -> f32 {
+    295.0
+}
+
+fn default_prayer_expanded_height() -> f32 {
+    142.0
+}
+
 pub const MEDIA_EXPANDED_WIDTH_MIN: f32 = 240.0;
 pub const MEDIA_EXPANDED_WIDTH_MAX: f32 = 900.0;
 pub const MEDIA_EXPANDED_HEIGHT_MIN: f32 = 100.0;
@@ -678,6 +716,8 @@ impl Default for AppConfig {
             top_offset: 10.0,
             bottom_offset: 10.0,
             expanded_width: 295.0,
+            prayer_expanded_width: default_prayer_expanded_width(),
+            prayer_expanded_height: default_prayer_expanded_height(),
             media_expanded_width: default_media_expanded_width(),
             media_expanded_height: default_media_expanded_height(),
             auto_scale: true,
@@ -808,8 +848,9 @@ impl Default for AppConfig {
             prayer_names_english: false,
             prayer_notify: true,
             prayer_reminders: vec![15],
+            prayer_silent_reminders: Vec::new(),
             prayer_sound: true,
-            prayer_ringtone: AlarmRingtone::Chimes,
+            prayer_ringtone: AlarmRingtone::Notify1,
             prayer_volume_percent: 60,
             prayer_alert_style: crate::prayer::PrayerAlertStyle::Classic,
             prayer_display_mode: crate::prayer::PrayerDisplayMode::Time,
@@ -1053,6 +1094,17 @@ impl AppConfig {
         }
         reminders.sort_unstable_by(|a, b| b.cmp(a));
         self.prayer_reminders = reminders;
+        let mut silent: Vec<u32> = Vec::new();
+        for m in self.prayer_silent_reminders.drain(..) {
+            if crate::prayer::REMINDER_PRESETS.contains(&m) && !silent.contains(&m) {
+                silent.push(m);
+            }
+        }
+        silent.sort_unstable_by(|a, b| b.cmp(a));
+        self.prayer_silent_reminders = silent;
+        if !crate::prayer::PRAYER_RINGTONES.contains(&self.prayer_ringtone) {
+            self.prayer_ringtone = crate::prayer::PRAYER_RINGTONES[0];
+        }
         self.prayer_volume_percent = self.prayer_volume_percent.min(100);
         if self.prayer_city.trim().is_empty() {
             self.prayer_city = "开罗".to_string();
@@ -1145,6 +1197,18 @@ impl AppConfig {
         self.top_offset = self.top_offset.clamp(0.0, 48.0);
         self.bottom_offset = self.bottom_offset.clamp(0.0, 48.0);
         self.expanded_width = self.expanded_width.clamp(280.0, 360.0);
+        if !self.prayer_expanded_width.is_finite() {
+            self.prayer_expanded_width = default_prayer_expanded_width();
+        }
+        if !self.prayer_expanded_height.is_finite() {
+            self.prayer_expanded_height = default_prayer_expanded_height();
+        }
+        self.prayer_expanded_width = self
+            .prayer_expanded_width
+            .clamp(PRAYER_EXPANDED_WIDTH_MIN, PRAYER_EXPANDED_WIDTH_MAX);
+        self.prayer_expanded_height = self
+            .prayer_expanded_height
+            .clamp(PRAYER_EXPANDED_HEIGHT_MIN, PRAYER_EXPANDED_HEIGHT_MAX);
         if !self.media_expanded_width.is_finite() {
             self.media_expanded_width = default_media_expanded_width();
         }

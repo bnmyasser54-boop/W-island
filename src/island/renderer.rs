@@ -2782,7 +2782,8 @@ impl IslandRenderer {
         let top_y = pill.y + (pill.h - 34.0) * 0.5;
 
         unsafe { self.solid_brush.SetColor(&primary); }
-        draw_text(
+        draw_text_bidi(
+            &self.dwrite_factory,
             dc,
             &notif.title,
             &self.fmt_toast_title,
@@ -2796,7 +2797,8 @@ impl IslandRenderer {
         );
 
         unsafe { self.solid_brush.SetColor(&secondary); }
-        draw_text(
+        draw_text_bidi(
+            &self.dwrite_factory,
             dc,
             &notif.body,
             &self.fmt_toast_body,
@@ -2810,7 +2812,8 @@ impl IslandRenderer {
         );
 
         unsafe { self.solid_brush.SetColor(&primary); }
-        draw_text(
+        draw_text_bidi(
+            &self.dwrite_factory,
             dc,
             &notif.app_name,
             &self.fmt_toast_app,
@@ -7324,6 +7327,50 @@ fn draw_text(
                 DWRITE_MEASURING_MODE_NATURAL,
             );
         }
+    });
+}
+
+/// `draw_text`, but Arabic lines are laid out right to left so a sentence
+/// like "صلاة الفجر بعد 15 دقيقة" reads in the right order. The line still
+/// starts at the left edge of its box, where the caller put it.
+fn draw_text_bidi(
+    factory: &windows::Win32::Graphics::DirectWrite::IDWriteFactory,
+    dc: &ID2D1DeviceContext5,
+    text: &str,
+    fmt: &IDWriteTextFormat,
+    rect: D2D_RECT_F,
+    brush: &ID2D1SolidColorBrush,
+) {
+    let arabic = text
+        .chars()
+        .any(|c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{FB50}'..='\u{FDFF}'));
+    if !arabic {
+        draw_text(dc, text, fmt, rect, brush);
+        return;
+    }
+    let w = (rect.right - rect.left).max(8.0);
+    let h = (rect.bottom - rect.top).max(8.0);
+    crate::gfx::with_utf16(text, |wide| unsafe {
+        if let Ok(layout) = factory.CreateTextLayout(wide, fmt, w, h) {
+            if layout
+                .SetReadingDirection(
+                    windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+                )
+                .is_ok()
+            {
+                // In a right-to-left line, "trailing" is the left edge.
+                let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                let rt: &ID2D1RenderTarget = dc;
+                rt.DrawTextLayout(
+                    D2D_POINT_2F { x: rect.left, y: rect.top },
+                    &layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                );
+                return;
+            }
+        }
+        draw_text(dc, text, fmt, rect, brush);
     });
 }
 

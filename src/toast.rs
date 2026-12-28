@@ -2426,6 +2426,12 @@ pub fn play_toast_sound(sound: ToastSound, volume_percent: u32) {
                     return;
                 }
             }
+            // The four shipped notification sounds (44.1 kHz mono PCM).
+            if let Some(idx) = sound.notify_index() {
+                let pcm = crate::alarm_audio::notify_sound_pcm(idx, vol as f32 / 100.0 * 0.95);
+                play_pcm_mono(&pcm, 44100);
+                return;
+            }
             let gain = (vol as f32 / 100.0) * 0.42;
             let pcm = synthesize_chime_pcm(sound, gain);
             play_pcm_mono(&pcm, 44100);
@@ -2491,7 +2497,7 @@ fn synthesize_chime_pcm(sound: ToastSound, gain: f32) -> Vec<i16> {
     let duration_ms: usize = match sound {
         ToastSound::Crisp => 180,
         ToastSound::Gentle => 260,
-        ToastSound::Telegram | ToastSound::Mute => return Vec::new(),
+        _ => return Vec::new(),
     };
     let total_samples = SAMPLE_RATE * duration_ms / 1000;
     let mut out = Vec::with_capacity(total_samples);
@@ -2508,7 +2514,7 @@ fn synthesize_chime_pcm(sound: ToastSound, gain: f32) -> Vec<i16> {
                 let f = if t < 0.10 { 587.33 } else { 739.99 };
                 (2.0 * PI * f * t).sin() * env
             }
-            ToastSound::Telegram | ToastSound::Mute => 0.0,
+            _ => 0.0,
         };
         let v = (sample * gain).clamp(-1.0, 1.0);
         out.push((v * i16::MAX as f32) as i16);

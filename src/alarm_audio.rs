@@ -467,6 +467,25 @@ fn play_wav_pcm_stream(path: &Path, vol: u32, max_secs: u64, looping: bool, gen:
     })
 }
 
+// ── 内置通知音（44.1 kHz 单声道 16-bit PCM）：Prayer Times 与 General 的提示音共用 ──
+
+const NOTIFY_PCM: [&[u8]; 4] = [
+    include_bytes!("../assets/notify_1.pcm"),
+    include_bytes!("../assets/notify_2.pcm"),
+    include_bytes!("../assets/notify_3.pcm"),
+    include_bytes!("../assets/notify_4.pcm"),
+];
+
+/// 第 `idx` 个通知音的采样，按 `gain` 缩放。
+pub fn notify_sound_pcm(idx: usize, gain: f32) -> Vec<i16> {
+    let bytes = NOTIFY_PCM[idx % NOTIFY_PCM.len()];
+    let g = gain.clamp(0.0, 1.5);
+    bytes
+        .chunks_exact(2)
+        .map(|c| (i16::from_le_bytes([c[0], c[1]]) as f32 * g).clamp(-32768.0, 32767.0) as i16)
+        .collect()
+}
+
 // ── 内置 7 款表驱动多和声合成铃声（零外部资源、柔限幅高响度） ──
 
 #[inline]
@@ -500,7 +519,10 @@ pub fn synthesize_ringtone_pcm(ringtone: AlarmRingtone, volume_percent: u32) -> 
     ];
     let gain = (volume_percent.clamp(0, 100) as f32 / 100.0) * 0.92;
     if gain <= 0.001 { return Vec::new(); }
-    let dur_ms = match ringtone { AlarmRingtone::Morning | AlarmRingtone::Custom => 2250, AlarmRingtone::Radar => 1900, AlarmRingtone::Chimes => 2350, AlarmRingtone::Classic => 1950, AlarmRingtone::Harp => 2300, AlarmRingtone::Digital => 1650, AlarmRingtone::Gentle => 2150 };
+    if let Some(idx) = ringtone.notify_index() {
+        return notify_sound_pcm(idx, gain);
+    }
+    let dur_ms = match ringtone { AlarmRingtone::Morning | AlarmRingtone::Custom => 2250, AlarmRingtone::Radar => 1900, AlarmRingtone::Chimes => 2350, AlarmRingtone::Classic => 1950, AlarmRingtone::Harp => 2300, AlarmRingtone::Digital => 1650, AlarmRingtone::Gentle => 2150, AlarmRingtone::Notify1 | AlarmRingtone::Notify2 | AlarmRingtone::Notify3 | AlarmRingtone::Notify4 => 1000 };
     let total = (SYNTH_SR as usize) * dur_ms / 1000;
     (0..total).map(|i| {
         let t = i as f32 / SYNTH_SR as f32;
@@ -523,6 +545,7 @@ pub fn synthesize_ringtone_pcm(ringtone: AlarmRingtone, volume_percent: u32) -> 
                     (w.sin() * 0.72 + (3.0 * w).sin() * 0.20 + (5.0 * w).sin() * 0.08) * (dt / 0.003).min(1.0) * ((0.095 - dt) / 0.006).clamp(0.0, 1.0) * 0.90
                 })
             }).unwrap_or(0.0),
+            AlarmRingtone::Notify1 | AlarmRingtone::Notify2 | AlarmRingtone::Notify3 | AlarmRingtone::Notify4 => 0.0,
             AlarmRingtone::Gentle => [(0.00f32, 0.92f32, [440.00f32, 554.37, 659.25]), (0.88, 1.15, [493.88, 659.25, 783.99])].iter().map(|&(st, dur, fs)| {
                 let dt = t - st;
                 if dt < 0.0 || dt >= dur { return 0.0; }

@@ -233,7 +233,7 @@ impl DropdownKind {
                 "仅时间 XX:XX",
                 "仅时间 XX:XX:XX",
             ],
-            Self::ToastSound => &["Telegram", "清脆", "柔和", "静音"],
+            Self::ToastSound => &["Telegram", "清脆", "柔和", "通知 1", "通知 2", "通知 3", "通知 4", "静音"],
             Self::ToastVolume => &["10%", "25%", "50%", "75%", "100%"],
             Self::IslandPosition => &["顶部", "底部", "屏幕左边", "屏幕右边"],
             Self::TargetMonitor => &["跟随主显示器"],
@@ -276,7 +276,7 @@ impl DropdownKind {
             Self::PrayerExpandMode => &["可展开", "仅翻页", "不交互"],
             Self::PrayerDisplayMode => &["礼拜时间", "剩余时间", "交替显示"],
             Self::PrayerAlertStyle => &["经典", "彗星边框", "光晕"],
-            Self::PrayerSound => &["晨光", "晶铃", "竖琴", "柔和"],
+            Self::PrayerSound => &crate::clock::AlarmRingtone::NOTIFY_LABELS_ZH,
             Self::PrayerVolume => &["10%", "25%", "50%", "75%", "100%"],
             Self::WeatherProvider => &[
                 "Open-Meteo 免费",
@@ -409,7 +409,11 @@ impl DropdownKind {
                 ToastSound::Telegram => 0,
                 ToastSound::Crisp => 1,
                 ToastSound::Gentle => 2,
-                ToastSound::Mute => 3,
+                ToastSound::Notify1 => 3,
+                ToastSound::Notify2 => 4,
+                ToastSound::Notify3 => 5,
+                ToastSound::Notify4 => 6,
+                ToastSound::Mute => 7,
             },
             Self::ToastVolume => match cfg.toast_volume_percent {
                 10 => 0,
@@ -728,7 +732,11 @@ impl DropdownKind {
                 let v = match idx {
                     1 => ToastSound::Crisp,
                     2 => ToastSound::Gentle,
-                    3 => ToastSound::Mute,
+                    3 => ToastSound::Notify1,
+                    4 => ToastSound::Notify2,
+                    5 => ToastSound::Notify3,
+                    6 => ToastSound::Notify4,
+                    7 => ToastSound::Mute,
                     _ => ToastSound::Telegram,
                 };
                 if cfg.toast_sound != v {
@@ -1249,6 +1257,8 @@ pub enum ResetField {
     BottomOffset,
     ExpandedWidth,
     MediaExpandedWidth,
+    PrayerExpandedWidth,
+    PrayerExpandedHeight,
     MediaExpandedHeight,
     SpringStiffness,
     SpringBounce,
@@ -1431,7 +1441,10 @@ impl ResetField {
             Self::PrayerAsrHanafi => cfg.prayer_asr_hanafi != def.prayer_asr_hanafi,
             Self::PrayerNamesEnglish => cfg.prayer_names_english != def.prayer_names_english,
             Self::PrayerNotify => cfg.prayer_notify != def.prayer_notify,
-            Self::PrayerReminders => cfg.prayer_reminders != def.prayer_reminders,
+            Self::PrayerReminders => {
+                cfg.prayer_reminders != def.prayer_reminders
+                    || cfg.prayer_silent_reminders != def.prayer_silent_reminders
+            }
             Self::PrayerSound => cfg.prayer_sound != def.prayer_sound,
             Self::PrayerRingtone => cfg.prayer_ringtone != def.prayer_ringtone,
             Self::PrayerVolume => cfg.prayer_volume_percent != def.prayer_volume_percent,
@@ -1456,6 +1469,8 @@ impl ResetField {
             Self::BottomOffset => (cfg.bottom_offset - def.bottom_offset).abs() > 0.1,
             Self::ExpandedWidth => (cfg.expanded_width - def.expanded_width).abs() > 0.1,
             Self::MediaExpandedWidth => (cfg.media_expanded_width - def.media_expanded_width).abs() > 0.1,
+            Self::PrayerExpandedWidth => (cfg.prayer_expanded_width - def.prayer_expanded_width).abs() > 0.1,
+            Self::PrayerExpandedHeight => (cfg.prayer_expanded_height - def.prayer_expanded_height).abs() > 0.1,
             Self::MediaExpandedHeight => (cfg.media_expanded_height - def.media_expanded_height).abs() > 0.1,
             Self::SpringStiffness => (cfg.spring_stiffness - def.spring_stiffness).abs() > 0.1,
             Self::SpringBounce => cfg.spring_bounce != def.spring_bounce,
@@ -1687,7 +1702,10 @@ impl ResetField {
             Self::PrayerAsrHanafi => cfg.prayer_asr_hanafi = def.prayer_asr_hanafi,
             Self::PrayerNamesEnglish => cfg.prayer_names_english = def.prayer_names_english,
             Self::PrayerNotify => cfg.prayer_notify = def.prayer_notify,
-            Self::PrayerReminders => cfg.prayer_reminders = def.prayer_reminders.clone(),
+            Self::PrayerReminders => {
+                cfg.prayer_reminders = def.prayer_reminders.clone();
+                cfg.prayer_silent_reminders = def.prayer_silent_reminders.clone();
+            }
             Self::PrayerSound => cfg.prayer_sound = def.prayer_sound,
             Self::PrayerRingtone => cfg.prayer_ringtone = def.prayer_ringtone,
             Self::PrayerVolume => cfg.prayer_volume_percent = def.prayer_volume_percent,
@@ -1715,6 +1733,8 @@ impl ResetField {
             Self::BottomOffset => cfg.bottom_offset = def.bottom_offset,
             Self::ExpandedWidth => cfg.expanded_width = def.expanded_width,
             Self::MediaExpandedWidth => cfg.media_expanded_width = def.media_expanded_width,
+            Self::PrayerExpandedWidth => cfg.prayer_expanded_width = def.prayer_expanded_width,
+            Self::PrayerExpandedHeight => cfg.prayer_expanded_height = def.prayer_expanded_height,
             Self::MediaExpandedHeight => cfg.media_expanded_height = def.media_expanded_height,
             Self::SpringStiffness => cfg.spring_stiffness = def.spring_stiffness,
             Self::SpringBounce => cfg.spring_bounce = def.spring_bounce,
@@ -1953,6 +1973,7 @@ pub enum ControlId {
     TogglePrayerNotify,
     TogglePrayerSound,
     TogglePrayerReminder(usize),
+    TogglePrayerReminderSound(usize),
     BtnPrayerTest,
     SearchSiteDelete(usize),
     SearchSiteEdit(usize),
@@ -1991,6 +2012,8 @@ pub enum ControlId {
     ResetParam(ResetField),
     SliderTopOffset,
     SliderExpandedWidth,
+    SliderPrayerExpandedWidth,
+    SliderPrayerExpandedHeight,
     SliderMediaExpandedWidth,
     SliderMediaExpandedHeight,
     SliderStiffness,
@@ -3275,6 +3298,8 @@ impl SettingsWindow {
             | ControlId::SliderLiquidGlassMagnify
             | ControlId::SliderTopOffset
             | ControlId::SliderExpandedWidth
+            | ControlId::SliderPrayerExpandedWidth
+            | ControlId::SliderPrayerExpandedHeight
             | ControlId::SliderMediaExpandedWidth
             | ControlId::SliderMediaExpandedHeight
             | ControlId::SliderStiffness
@@ -3827,10 +3852,22 @@ impl SettingsWindow {
                 if let Some(&mins) = crate::prayer::REMINDER_PRESETS.get(i) {
                     if let Some(pos) = cfg.prayer_reminders.iter().position(|&m| m == mins) {
                         cfg.prayer_reminders.remove(pos);
+                        cfg.prayer_silent_reminders.retain(|&m| m != mins);
                     } else {
                         cfg.prayer_reminders.push(mins);
                     }
                     cfg.prayer_reminders.sort_unstable_by(|a, b| b.cmp(a));
+                }
+                SettingsAction::ConfigChanged
+            }
+            ControlId::TogglePrayerReminderSound(i) => {
+                if let Some(&mins) = crate::prayer::REMINDER_PRESETS.get(i) {
+                    if let Some(pos) = cfg.prayer_silent_reminders.iter().position(|&m| m == mins) {
+                        cfg.prayer_silent_reminders.remove(pos);
+                    } else {
+                        cfg.prayer_silent_reminders.push(mins);
+                    }
+                    cfg.prayer_silent_reminders.sort_unstable_by(|a, b| b.cmp(a));
                 }
                 SettingsAction::ConfigChanged
             }
@@ -9744,6 +9781,66 @@ impl SettingsWindow {
         }
         y += prev.h + 12.0;
 
+        // --- expanded card size, the same pair the media card has
+        let g_size = Rect { x: cx, y, w: cw, h: row_h * 2.0 };
+        draw_card(&self.dc, g_size, theme);
+        let sr0 = Rect { x: cx, y: g_size.y, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            sr0,
+            IconKind::PanelWidth,
+            "礼拜卡片宽度",
+            "展开后的礼拜时间卡片有多宽",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            232.0,
+        );
+        let s_w = Rect { x: sr0.x + sr0.w - 226.0, y: sr0.y + 12.0, w: 128.0, h: 24.0 };
+        clip_zone(&mut self.zones, ControlId::SliderPrayerExpandedWidth, s_w);
+        draw_slider(
+            &self.dc,
+            s_w,
+            (cfg.prayer_expanded_width - crate::config::PRAYER_EXPANDED_WIDTH_MIN)
+                / (crate::config::PRAYER_EXPANDED_WIDTH_MAX - crate::config::PRAYER_EXPANDED_WIDTH_MIN),
+            &format!("{:.0} px", cfg.prayer_expanded_width),
+            self.hovered == Some(ControlId::SliderPrayerExpandedWidth),
+            self.dragging_slider == Some(ControlId::SliderPrayerExpandedWidth),
+            theme,
+            &self.fmt_badge,
+        );
+        self.push_reset_btn_clipped(sr0, ResetField::PrayerExpandedWidth, cfg, theme, clip_top);
+
+        let sr1 = Rect { x: cx, y: g_size.y + row_h, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            sr1,
+            IconKind::Layout,
+            "礼拜卡片高度",
+            "展开后的礼拜时间卡片有多高",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            232.0,
+        );
+        let s_h = Rect { x: sr1.x + sr1.w - 226.0, y: sr1.y + 12.0, w: 128.0, h: 24.0 };
+        clip_zone(&mut self.zones, ControlId::SliderPrayerExpandedHeight, s_h);
+        draw_slider(
+            &self.dc,
+            s_h,
+            (cfg.prayer_expanded_height - crate::config::PRAYER_EXPANDED_HEIGHT_MIN)
+                / (crate::config::PRAYER_EXPANDED_HEIGHT_MAX - crate::config::PRAYER_EXPANDED_HEIGHT_MIN),
+            &format!("{:.0} px", cfg.prayer_expanded_height),
+            self.hovered == Some(ControlId::SliderPrayerExpandedHeight),
+            self.dragging_slider == Some(ControlId::SliderPrayerExpandedHeight),
+            theme,
+            &self.fmt_badge,
+        );
+        self.push_reset_btn_clipped(sr1, ResetField::PrayerExpandedHeight, cfg, theme, clip_top);
+        y += g_size.h + 12.0;
+
         let dd_clip = Some((clip_top, clip_bottom));
 
         // --- city, method, Asr shadow
@@ -9896,7 +9993,7 @@ impl SettingsWindow {
                 hdr,
                 IconKind::Delay,
                 "提前提醒",
-                "可同时开启多个：每项都会在礼拜前提醒一次",
+                "可同时开启多个，每项右侧的喇叭可单独开关声音",
                 theme,
                 &self.fmt_row_title,
                 &self.fmt_row_sub,
@@ -9931,6 +10028,30 @@ impl SettingsWindow {
                 let id = ControlId::TogglePrayerReminder(i);
                 clip_zone(&mut self.zones, id, tg);
                 draw_toggle(&self.dc, tg, on, self.hovered == Some(id), theme);
+                // Each reminder has its own sound switch, next to its toggle.
+                if on {
+                    let sb = Rect {
+                        x: tg.x - 34.0,
+                        y: row.y + (row_h - 26.0) * 0.5,
+                        w: 26.0,
+                        h: 26.0,
+                    };
+                    let sid = ControlId::TogglePrayerReminderSound(i);
+                    let silent = cfg.prayer_silent_reminders.contains(&mins);
+                    if self.hovered == Some(sid) {
+                        fill_rr(&self.dc, sb, 6.0, theme.hover_bg);
+                    }
+                    self.svg.draw(
+                        &self.dc,
+                        if silent { IconKind::VolumeMuted } else { IconKind::Volume },
+                        sb.x + sb.w * 0.5,
+                        sb.y + sb.h * 0.5,
+                        15.0,
+                        if silent { theme.icon_muted } else { theme.icon_primary },
+                        if silent { 0.85 } else { 0.95 },
+                    );
+                    clip_zone(&mut self.zones, sid, sb);
+                }
             }
             y += g4.h + 12.0;
 
@@ -11841,6 +11962,22 @@ fn apply_slider_ratio(id: ControlId, ratio: f32, cfg: &mut AppConfig) -> bool {
             let v = (280.0 + r * 80.0).round();
             if (cfg.expanded_width - v).abs() > 0.1 {
                 cfg.expanded_width = v;
+                return true;
+            }
+        }
+        ControlId::SliderPrayerExpandedWidth => {
+            let span = crate::config::PRAYER_EXPANDED_WIDTH_MAX - crate::config::PRAYER_EXPANDED_WIDTH_MIN;
+            let v = (crate::config::PRAYER_EXPANDED_WIDTH_MIN + r * span).round();
+            if (cfg.prayer_expanded_width - v).abs() > 0.1 {
+                cfg.prayer_expanded_width = v;
+                return true;
+            }
+        }
+        ControlId::SliderPrayerExpandedHeight => {
+            let span = crate::config::PRAYER_EXPANDED_HEIGHT_MAX - crate::config::PRAYER_EXPANDED_HEIGHT_MIN;
+            let v = (crate::config::PRAYER_EXPANDED_HEIGHT_MIN + r * span).round();
+            if (cfg.prayer_expanded_height - v).abs() > 0.1 {
+                cfg.prayer_expanded_height = v;
                 return true;
             }
         }

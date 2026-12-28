@@ -110,12 +110,12 @@ impl PrayerAlertStyle {
 /// Minutes before the prayer that can be picked as reminders.
 pub const REMINDER_PRESETS: [u32; 6] = [30, 20, 15, 10, 5, 1];
 
-/// The sounds the prayer reminder can use.
+/// The sounds the prayer reminder can use: the four notification sounds.
 pub const PRAYER_RINGTONES: [crate::clock::AlarmRingtone; 4] = [
-    crate::clock::AlarmRingtone::Morning,
-    crate::clock::AlarmRingtone::Chimes,
-    crate::clock::AlarmRingtone::Harp,
-    crate::clock::AlarmRingtone::Gentle,
+    crate::clock::AlarmRingtone::Notify1,
+    crate::clock::AlarmRingtone::Notify2,
+    crate::clock::AlarmRingtone::Notify3,
+    crate::clock::AlarmRingtone::Notify4,
 ];
 
 /// "2:30" for 2 h 30 min; "45:12" under an hour.

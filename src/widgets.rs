@@ -3255,7 +3255,17 @@ impl WidgetRenderer {
                 match cfg.prayer_display_mode {
                     crate::prayer::PrayerDisplayMode::Time => (time_text, String::new()),
                     crate::prayer::PrayerDisplayMode::Remaining => (rem_text, String::new()),
-                    crate::prayer::PrayerDisplayMode::Alternate => (time_text, rem_after),
+                    // Alternate shows one text at a time, so the strip is only
+                    // as wide as the one on screen: no empty half left over
+                    // from the other one.
+                    crate::prayer::PrayerDisplayMode::Alternate => {
+                        let (show_b, _) = prayer_alt_state(unix_millis());
+                        if show_b {
+                            (rem_after, String::new())
+                        } else {
+                            (time_text, String::new())
+                        }
+                    }
                 }
             } else {
                 (String::from("礼拜时间"), String::new())

@@ -626,6 +626,16 @@ pub(super) const ITEMS: &[(SettingsTab, &str, &str)] = &[
         "到点提醒",
         "礼拜时间到了时弹出提醒，并可播放提示音",
     ),
+    (
+        SettingsTab::WidgetPrayer,
+        "礼拜卡片宽度",
+        "展开后的礼拜时间卡片有多宽",
+    ),
+    (
+        SettingsTab::WidgetPrayer,
+        "礼拜卡片高度",
+        "展开后的礼拜时间卡片有多高",
+    ),
 ];
 
 pub(super) fn visible(cfg: &crate::config::AppConfig, tab: SettingsTab, title: &str) -> bool {

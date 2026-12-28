@@ -39,6 +39,9 @@ impl ClockWidgetStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum AlarmRingtone {
     #[default] Morning, Radar, Chimes, Classic, Harp, Digital, Gentle, Custom,
+    /// The four notification sounds shipped with the app (the prayer
+    /// reminder's list); they are real recordings, not synthesised.
+    Notify1, Notify2, Notify3, Notify4,
 }
 
 impl AlarmRingtone {
@@ -49,7 +52,22 @@ impl AlarmRingtone {
     pub const LABELS_ZH: [&'static str; 8] = [
         "晨光", "雷达", "晶铃", "经典闹钟", "竖琴", "电子脉冲", "柔和", "自定义音频",
     ];
-    pub fn label_zh(self) -> &'static str { Self::LABELS_ZH[self.to_index()] }
+    pub const NOTIFY_ALL: [Self; 4] = [
+        Self::Notify1, Self::Notify2, Self::Notify3, Self::Notify4,
+    ];
+    pub const NOTIFY_LABELS_ZH: [&'static str; 4] = [
+        "通知 1", "通知 2", "通知 3", "通知 4",
+    ];
+    /// Which of the shipped notification sounds this is, if any.
+    pub fn notify_index(self) -> Option<usize> {
+        Self::NOTIFY_ALL.iter().position(|&r| r == self)
+    }
+    pub fn label_zh(self) -> &'static str {
+        if let Some(i) = self.notify_index() {
+            return Self::NOTIFY_LABELS_ZH[i];
+        }
+        Self::LABELS_ZH[self.to_index()]
+    }
     pub fn from_index(idx: usize) -> Self { Self::ALL.get(idx).copied().unwrap_or(Self::Morning) }
     pub fn to_index(self) -> usize { Self::ALL.iter().position(|&r| r == self).unwrap_or(0) }
 }

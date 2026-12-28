@@ -1125,7 +1125,16 @@ impl IslandWindow {
             return;
         };
         let name = crate::prayer::row_name(alert.row, cfg.prayer_names_english);
-        let body = if crate::i18n::is_english() {
+        // The reminder speaks the same language as the prayer names: with the
+        // Arabic names the whole card is Arabic, name, app and sentence.
+        let arabic = !cfg.prayer_names_english;
+        let body = if arabic {
+            if alert.at_time {
+                format!("حان وقت صلاة {}", name)
+            } else {
+                format!("صلاة {} بعد {} دقيقة", name, alert.minutes_before)
+            }
+        } else if crate::i18n::is_english() {
             if alert.at_time {
                 format!("It's time for {} prayer", name)
             } else {
@@ -1136,6 +1145,7 @@ impl IslandWindow {
         } else {
             format!("{} 礼拜还有 {} 分钟", name, alert.minutes_before)
         };
+        let app_name = if arabic { "مواقيت الصلاة" } else { "礼拜时间" };
         let id = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -1149,7 +1159,7 @@ impl IslandWindow {
             aumid: String::new(),
             launch: String::new(),
             activation_type: String::new(),
-            app_name: "礼拜时间".to_string(),
+            app_name: app_name.to_string(),
             title: name.to_string(),
             body,
             time_label: now_label,
@@ -1160,7 +1170,11 @@ impl IslandWindow {
         if cfg.prayer_alert_style == crate::prayer::PrayerAlertStyle::Comet {
             self.toast_force_comet = true;
         }
-        if cfg.prayer_sound {
+        // Each early reminder carries its own sound switch; the prayer's own
+        // time always follows the master switch.
+        let reminder_silent = alert.minutes_before > 0
+            && cfg.prayer_silent_reminders.contains(&alert.minutes_before);
+        if cfg.prayer_sound && !reminder_silent {
             crate::alarm_audio::play_alarm_sound(
                 cfg.prayer_ringtone,
                 "",
@@ -4807,6 +4821,16 @@ impl IslandWindow {
         {
             let cw = (cfg.expanded_width * 1.18).clamp(360.0, (mon_w_dip - 32.0).max(360.0));
             (cw, 174.0, 28.0)
+        } else if self.expanded_target
+            == crate::widgets::ExpandedTarget::Widget(crate::widgets::WidgetKind::Prayer)
+        {
+            let cw = cfg
+                .prayer_expanded_width
+                .clamp(crate::config::PRAYER_EXPANDED_WIDTH_MIN, (mon_w_dip - 32.0).max(crate::config::PRAYER_EXPANDED_WIDTH_MIN));
+            let ch = cfg
+                .prayer_expanded_height
+                .clamp(crate::config::PRAYER_EXPANDED_HEIGHT_MIN, crate::config::PRAYER_EXPANDED_HEIGHT_MAX);
+            (cw, ch, 28.0)
         } else if matches!(self.expanded_target, crate::widgets::ExpandedTarget::Widget(_)) {
             (cfg.expanded_width, 142.0, 28.0)
         } else if media.has_session {
