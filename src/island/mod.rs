@@ -74,8 +74,6 @@ const PASSTHROUGH_FADE_IN_SECS: f32 = 0.22;
 /// Length of the accent flash played after Enter before the search bar
 /// collapses (seconds).
 pub(crate) const SEARCH_LAUNCH_FLASH_SECS: f32 = 0.16;
-/// Height of the expanded Search card (the width comes from settings).
-pub(crate) const SEARCH_CARD_H: f32 = 250.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LyricSlotOwned {
@@ -4490,7 +4488,8 @@ impl IslandWindow {
             let w = cfg
                 .search_card_width
                 .clamp(320.0, (mon_w_dip - 32.0).max(320.0));
-            (w, SEARCH_CARD_H, 28.0)
+            let h = cfg.search_card_height.clamp(160.0, 600.0);
+            (w, h, 28.0)
         } else if self.expanded_target
             == crate::widgets::ExpandedTarget::Widget(crate::widgets::WidgetKind::Calendar)
         {

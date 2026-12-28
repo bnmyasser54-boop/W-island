@@ -575,6 +575,16 @@ pub(super) const ITEMS: &[(SettingsTab, &str, &str)] = &[
         "搜索卡片宽度",
         "展开后的搜索卡片有多宽（宽卡片可以横着放更多站点）",
     ),
+    (
+        SettingsTab::WidgetSearch,
+        "搜索卡片高度",
+        "展开后的搜索卡片有多高",
+    ),
+    (
+        SettingsTab::WidgetSearch,
+        "显示站点",
+        "在展开的搜索卡片里显示站点列表（关闭后只留书签和最近搜索）",
+    ),
     (SettingsTab::WidgetSearch, "组件排序", "灵动岛组件显示顺序"),
 ];
 

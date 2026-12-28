@@ -517,6 +517,12 @@ pub struct AppConfig {
     /// Width of the expanded Search card (DIP).
     #[serde(default = "default_search_card_width")]
     pub search_card_width: f32,
+    /// Height of the expanded Search card (DIP).
+    #[serde(default = "default_search_card_height")]
+    pub search_card_height: f32,
+    /// Show the site list in the expanded Search card.
+    #[serde(default = "default_true")]
+    pub search_show_sites: bool,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -531,9 +537,15 @@ fn default_search_anim_speed() -> f32 {
 
 pub const SEARCH_CARD_WIDTH_MIN: f32 = 320.0;
 pub const SEARCH_CARD_WIDTH_MAX: f32 = 900.0;
+pub const SEARCH_CARD_HEIGHT_MIN: f32 = 160.0;
+pub const SEARCH_CARD_HEIGHT_MAX: f32 = 600.0;
 
 fn default_search_card_width() -> f32 {
     520.0
+}
+
+fn default_search_card_height() -> f32 {
+    250.0
 }
 
 fn default_search_default_engine() -> String {
@@ -706,6 +718,8 @@ impl Default for AppConfig {
             search_history: Vec::new(),
             search_bookmarks: Vec::new(),
             search_card_width: default_search_card_width(),
+            search_card_height: default_search_card_height(),
+            search_show_sites: true,
             extra: BTreeMap::new(),
         }
     }
@@ -1086,6 +1100,12 @@ impl AppConfig {
             self.search_card_width = self
                 .search_card_width
                 .clamp(SEARCH_CARD_WIDTH_MIN, SEARCH_CARD_WIDTH_MAX);
+            if !self.search_card_height.is_finite() {
+                self.search_card_height = default_search_card_height();
+            }
+            self.search_card_height = self
+                .search_card_height
+                .clamp(SEARCH_CARD_HEIGHT_MIN, SEARCH_CARD_HEIGHT_MAX);
             if !self.search_anim_speed.is_finite() {
                 self.search_anim_speed = default_search_anim_speed();
             }

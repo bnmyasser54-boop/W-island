@@ -3833,7 +3833,11 @@ impl WidgetRenderer {
         }
 
         // --- Sites: keyword + name chips, wrapped by width ---
-        let sites = cfg.all_search_sites();
+        let sites = if cfg.search_show_sites {
+            cfg.all_search_sites()
+        } else {
+            Vec::new()
+        };
         let chip_h = 22.0;
         if !sites.is_empty() && y + 16.0 < bottom {
             self.draw_direct_text(

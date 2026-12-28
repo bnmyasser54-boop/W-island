@@ -1156,6 +1156,8 @@ pub enum ResetField {
     SearchAnimSpeed,
     SearchHistoryEnabled,
     SearchCardWidth,
+    SearchCardHeight,
+    SearchShowSites,
 }
 
 impl ResetField {
@@ -1384,6 +1386,8 @@ impl ResetField {
             Self::SearchAnimSpeed => (cfg.search_anim_speed - def.search_anim_speed).abs() > 0.01,
             Self::SearchHistoryEnabled => cfg.search_history_enabled != def.search_history_enabled,
             Self::SearchCardWidth => (cfg.search_card_width - def.search_card_width).abs() > 0.5,
+            Self::SearchCardHeight => (cfg.search_card_height - def.search_card_height).abs() > 0.5,
+            Self::SearchShowSites => cfg.search_show_sites != def.search_show_sites,
         }
     }
 
@@ -1623,6 +1627,8 @@ impl ResetField {
             Self::SearchAnimSpeed => cfg.search_anim_speed = def.search_anim_speed,
             Self::SearchHistoryEnabled => cfg.search_history_enabled = def.search_history_enabled,
             Self::SearchCardWidth => cfg.search_card_width = def.search_card_width,
+            Self::SearchCardHeight => cfg.search_card_height = def.search_card_height,
+            Self::SearchShowSites => cfg.search_show_sites = def.search_show_sites,
         }
         true
     }
@@ -1731,6 +1737,8 @@ pub enum ControlId {
     ToggleSearchOpenHint,
     SliderSearchAnimSpeed,
     SliderSearchCardWidth,
+    SliderSearchCardHeight,
+    ToggleSearchShowSites,
     SearchSiteDelete(usize),
     SearchSiteEdit(usize),
     SearchSiteDefault(usize),
@@ -3016,6 +3024,7 @@ impl SettingsWindow {
             | ControlId::SliderBounce
             | ControlId::SliderSearchAnimSpeed
             | ControlId::SliderSearchCardWidth
+            | ControlId::SliderSearchCardHeight
             | ControlId::SliderClockAlarmVolume => {
                 self.dragging_slider = Some(hit);
                 unsafe {
@@ -3479,6 +3488,15 @@ impl SettingsWindow {
                 logger::info(
                     "SETTINGS",
                     &format!("Search history -> {}", cfg.search_history_enabled),
+                );
+                SettingsAction::ConfigChanged
+            }
+            ControlId::ToggleSearchShowSites => {
+                cfg.search_show_sites = !cfg.search_show_sites;
+                cfg.save();
+                logger::info(
+                    "SETTINGS",
+                    &format!("Search card sites -> {}", cfg.search_show_sites),
                 );
                 SettingsAction::ConfigChanged
             }
@@ -9227,7 +9245,7 @@ impl SettingsWindow {
         }
         let chips_lines = chip_layout.last().map(|&(_, _, yy)| yy).unwrap_or(0.0);
         let engine_block_h = row_h + chips_lines + chip_line_step + 2.0;
-        let group_h = row_h * 6.0 + engine_block_h;
+        let group_h = row_h * 8.0 + engine_block_h;
         let group_card = Rect { x: cx, y, w: cw, h: group_h };
         draw_card(&self.dc, group_card, theme);
 
@@ -9406,8 +9424,73 @@ impl SettingsWindow {
         );
         self.push_reset_btn(r1e, ResetField::SearchCardWidth, cfg, theme);
 
+        // Expanded Search card height slider.
+        let r1f = Rect { x: cx, y: y + row_h * 6.0, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            r1f,
+            IconKind::Layout,
+            "搜索卡片高度",
+            "展开后的搜索卡片有多高",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            232.0,
+        );
+        let s_card_h = Rect {
+            x: r1f.x + r1f.w - 226.0,
+            y: r1f.y + (row_h - 24.0) * 0.5,
+            w: 128.0,
+            h: 24.0,
+        };
+        self.zones.push(HitZone { id: ControlId::SliderSearchCardHeight, rect: s_card_h });
+        draw_slider(
+            &self.dc,
+            s_card_h,
+            ((cfg.search_card_height - crate::config::SEARCH_CARD_HEIGHT_MIN)
+                / (crate::config::SEARCH_CARD_HEIGHT_MAX - crate::config::SEARCH_CARD_HEIGHT_MIN))
+                .clamp(0.0, 1.0),
+            &format!("{} px", cfg.search_card_height.round() as u32),
+            self.hovered == Some(ControlId::SliderSearchCardHeight),
+            self.dragging_slider == Some(ControlId::SliderSearchCardHeight),
+            theme,
+            &self.fmt_badge,
+        );
+        self.push_reset_btn(r1f, ResetField::SearchCardHeight, cfg, theme);
+
+        // Show/hide the site list in the expanded card.
+        let r1g = Rect { x: cx, y: y + row_h * 7.0, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            r1g,
+            IconKind::Globe,
+            "显示站点",
+            "在展开的搜索卡片里显示站点列表（关闭后只留书签和最近搜索）",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            88.0,
+        );
+        let t_sites = Rect {
+            x: r1g.x + r1g.w - 78.0,
+            y: r1g.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        self.zones.push(HitZone { id: ControlId::ToggleSearchShowSites, rect: t_sites });
+        draw_toggle(
+            &self.dc,
+            t_sites,
+            cfg.search_show_sites,
+            self.hovered == Some(ControlId::ToggleSearchShowSites),
+            theme,
+        );
+        self.push_reset_btn(r1g, ResetField::SearchShowSites, cfg, theme);
+
         // Default engine: header row + wrapped chips block below it.
-        let r2 = Rect { x: cx, y: y + row_h * 6.0, w: cw, h: engine_block_h };
+        let r2 = Rect { x: cx, y: y + row_h * 8.0, w: cw, h: engine_block_h };
         draw_setting_row_header(
             &self.dc,
             &mut self.svg,
@@ -10770,6 +10853,14 @@ fn apply_slider_ratio(id: ControlId, ratio: f32, cfg: &mut AppConfig) -> bool {
             let v = (crate::config::SEARCH_CARD_WIDTH_MIN + r * span).round();
             if (cfg.search_card_width - v).abs() > 0.1 {
                 cfg.search_card_width = v;
+                return true;
+            }
+        }
+        ControlId::SliderSearchCardHeight => {
+            let span = crate::config::SEARCH_CARD_HEIGHT_MAX - crate::config::SEARCH_CARD_HEIGHT_MIN;
+            let v = (crate::config::SEARCH_CARD_HEIGHT_MIN + r * span).round();
+            if (cfg.search_card_height - v).abs() > 0.1 {
+                cfg.search_card_height = v;
                 return true;
             }
         }
