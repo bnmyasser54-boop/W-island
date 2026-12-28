@@ -1910,7 +1910,7 @@ pub fn is_widget_visible(cfg: &AppConfig, kind: WidgetKind) -> bool {
         WidgetKind::AiQuota => cfg.ai_quota_widget_enabled,
         WidgetKind::FileRelay => cfg.file_relay_widget_enabled,
         WidgetKind::Disk => cfg.disk_widget_enabled,
-        WidgetKind::Search => cfg.search_widget_enabled,
+        WidgetKind::Search => cfg.search_widget_enabled && cfg.search_show_strip_icon,
     }
 }
 
@@ -2146,7 +2146,7 @@ pub fn measure_widget_width(
             }
         }
         WidgetKind::Search => {
-            if !cfg.search_widget_enabled {
+            if !cfg.search_widget_enabled || !cfg.search_show_strip_icon {
                 return 0.0;
             }
             24.0
@@ -11651,6 +11651,7 @@ fn compute_widget_cache_key(
         mix(&mut h, snap.disk.drives.len() as u64);
     }
     mix(&mut h, cfg.search_widget_enabled as u64);
+    mix(&mut h, cfg.search_show_strip_icon as u64);
     for i in 0..WidgetKind::COUNT {
         mix(&mut h, (anim.slot_x[i] * 4.0).round() as i64 as u64);
         mix(&mut h, (anim.slot_w[i] * 4.0).round() as i64 as u64);

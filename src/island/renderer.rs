@@ -1151,6 +1151,16 @@ pub struct IslandRenderer {
     dwrite_factory: windows::Win32::Graphics::DirectWrite::IDWriteFactory,
     search_icon_clip_key: (i32, i32, i32, i32, i32),
     search_icon_clip_geo: Option<windows::Win32::Graphics::Direct2D::ID2D1RoundedRectangleGeometry>,
+    // Icon transition (blur-up crossfade, like lyric transitions)
+    search_icon_key: String,
+    search_icon_prev_key: String,
+    search_icon_prev_bitmap: Option<ID2D1Bitmap1>,
+    search_icon_prev_glyph: bool,
+    search_icon_since: Instant,
+    // Hint word ("search"/"open") transition
+    search_hint_key: String,
+    search_hint_prev: String,
+    search_hint_since: Instant,
     accent_rgb: [f32; 3],
     cover_glow_transition: f32,
     background_glow: Option<([u32; 4], ID2D1RadialGradientBrush)>,
@@ -1379,6 +1389,14 @@ impl IslandRenderer {
             dwrite_factory: gpu.dwrite_factory.clone(),
             search_icon_clip_key: (-1, -1, -1, -1, -1),
             search_icon_clip_geo: None,
+            search_icon_key: String::new(),
+            search_icon_prev_key: String::new(),
+            search_icon_prev_bitmap: None,
+            search_icon_prev_glyph: true,
+            search_icon_since: Instant::now(),
+            search_hint_key: String::new(),
+            search_hint_prev: String::new(),
+            search_hint_since: Instant::now(),
             accent_rgb: NEUTRAL_ACCENT,
             cover_glow_transition: 0.0,
             background_glow: None,
@@ -1546,6 +1564,78 @@ impl IslandRenderer {
         None
     }
 
+    /// Draw one search-icon layer (favicon bitmap or the unified glyph)
+    /// with alpha / offset / scale for transitions.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_search_icon_layer(
+        &mut self,
+        dc: &ID2D1DeviceContext5,
+        center: (f32, f32),
+        size: f32,
+        is_dark: bool,
+        bmp: Option<&ID2D1Bitmap1>,
+        alpha: f32,
+        dx: f32,
+        dy: f32,
+        scale: f32,
+    ) {
+        if alpha <= 0.01 {
+            return;
+        }
+        let sz = size * scale;
+        match bmp {
+            Some(bmp) => {
+                let rect = Rect {
+                    x: center.0 + dx - sz * 0.5,
+                    y: center.1 + dy - sz * 0.5,
+                    w: sz,
+                    h: sz,
+                };
+                let key = (
+                    (rect.x * 8.0).round() as i32,
+                    (rect.y * 8.0).round() as i32,
+                    (rect.w * 8.0).round() as i32,
+                    (rect.h * 8.0).round() as i32,
+                    (5.0f32 * 8.0).round() as i32,
+                );
+                if key != self.search_icon_clip_key || self.search_icon_clip_geo.is_none() {
+                    self.search_icon_clip_geo = build_rounded_rect_geometry(dc, rect, 5.0).ok();
+                    self.search_icon_clip_key = key;
+                }
+                if let Some(geo) = self.search_icon_clip_geo.clone() {
+                    let mut params = rounded_clip(rect, &geo, alpha);
+                    let bsize = unsafe { bmp.GetSize() };
+                    let source = square_crop(bsize.width, bsize.height);
+                    unsafe {
+                        dc.PushLayer(&params, None);
+                        dc.DrawBitmap(
+                            bmp,
+                            Some(&rect.d2d()),
+                            1.0,
+                            windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR,
+                            Some(&source),
+                            None,
+                        );
+                        dc.PopLayer();
+                    }
+                    unsafe { std::mem::ManuallyDrop::drop(&mut params.geometricMask) };
+                }
+            }
+            None => {
+                let accent_hex: u32 = if is_dark { 0x7FC4F5 } else { 0x0A7BC4 };
+                self.svg.draw(
+                    dc,
+                    IconKind::Search,
+                    center.0 + dx,
+                    center.1 + dy,
+                    17.0 * scale,
+                    accent_hex,
+                    0.95 * alpha,
+                );
+            }
+        }
+    }
+
     fn draw_search_bar(
         &mut self,
         dc: &ID2D1DeviceContext5,
@@ -1564,79 +1654,95 @@ impl IslandRenderer {
         } else {
             rgba(0.08, 0.08, 0.10, 0.45)
         };
-        let accent = self.accent_rgb;
         let cy = pill.y + pill.h * 0.5;
+        let speed = frame.anim_speed.max(0.05);
 
         // Resolve the active site from the raw text.
         let resolved = crate::search::parse_query(&frame.text, &frame.sites, frame.default_idx);
         let display = crate::search::display_text(&frame.text, &frame.sites);
         let caret_disp = crate::search::display_caret(&frame.text, frame.caret, &frame.sites);
 
-        // --- Left icon (20x20 at x+10) ---
+        // --- Left icon with blur-up crossfade transitions ---
         let icon_size = 20.0;
-        let icon_rect = Rect {
-            x: pill.x + 10.0,
-            y: cy - icon_size * 0.5,
-            w: icon_size,
-            h: icon_size,
-        };
-        let mut drew_favicon = false;
-        if frame.icon_follow {
-            // Empty text: preview the default engine's icon immediately.
+        let icon_center = (pill.x + 10.0 + icon_size * 0.5, cy);
+        // Snapshot the outgoing bitmap BEFORE syncing the new host (the
+        // sync clears search_favicon_bitmap when the host changes).
+        let prev_snapshot_bmp = self.search_favicon_bitmap.clone();
+        let prev_snapshot_glyph = self.search_icon_key.is_empty() || self.search_icon_key == "glyph";
+        // Current icon identity.
+        let (cur_key, cur_bmp): (String, Option<ID2D1Bitmap1>) = if frame.icon_follow {
             let icon_site = resolved
                 .map(|(site, _)| site)
                 .or_else(|| frame.sites.get(frame.default_idx));
-            if let Some(site) = icon_site {
-                let host = site.host();
-                if !host.is_empty() {
-                    if let Some(bmp) = self.sync_search_favicon(dc, &host) {
-                        let key = (
-                            (icon_rect.x * 8.0).round() as i32,
-                            (icon_rect.y * 8.0).round() as i32,
-                            (icon_rect.w * 8.0).round() as i32,
-                            (icon_rect.h * 8.0).round() as i32,
-                            (5.0f32 * 8.0).round() as i32,
-                        );
-                        if key != self.search_icon_clip_key || self.search_icon_clip_geo.is_none() {
-                            self.search_icon_clip_geo =
-                                build_rounded_rect_geometry(dc, icon_rect, 5.0).ok();
-                            self.search_icon_clip_key = key;
+            match icon_site {
+                Some(site) => {
+                    let host = site.host();
+                    if !host.is_empty() {
+                        match self.sync_search_favicon(dc, &host) {
+                            Some(bmp) => (format!("fav:{host}"), Some(bmp)),
+                            None => ("glyph".to_string(), None),
                         }
-                        if let Some(geo) = self.search_icon_clip_geo.clone() {
-                            let mut params = rounded_clip(icon_rect, &geo, 1.0);
-                            let size = unsafe { bmp.GetSize() };
-                            let source = square_crop(size.width, size.height);
-                            unsafe {
-                                dc.PushLayer(&params, None);
-                                dc.DrawBitmap(
-                                    &bmp,
-                                    Some(&icon_rect.d2d()),
-                                    1.0,
-                                    windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR,
-                                    Some(&source),
-                                    None,
-                                );
-                                dc.PopLayer();
-                            }
-                            unsafe { std::mem::ManuallyDrop::drop(&mut params.geometricMask) };
-                            drew_favicon = true;
-                        }
+                    } else {
+                        ("glyph".to_string(), None)
                     }
                 }
+                None => ("glyph".to_string(), None),
             }
+        } else {
+            ("glyph".to_string(), None)
+        };
+        // Start a transition when the icon identity changes.
+        if self.search_icon_key.is_empty() {
+            self.search_icon_key = cur_key.clone();
+            self.search_icon_since = Instant::now();
+        } else if cur_key != self.search_icon_key {
+            self.search_icon_prev_key = std::mem::replace(&mut self.search_icon_key, cur_key.clone());
+            self.search_icon_prev_bitmap = prev_snapshot_bmp;
+            self.search_icon_prev_glyph = prev_snapshot_glyph;
+            self.search_icon_since = Instant::now();
         }
-        if !drew_favicon {
-            // Unified app search glyph (also the fallback while loading).
-            let accent_hex: u32 = if is_dark { 0x7FC4F5 } else { 0x0A7BC4 };
-            let _ = accent;
-            self.svg.draw(
+        let trans_dur = 0.40 / speed;
+        let t = (self.search_icon_since.elapsed().as_secs_f32() / trans_dur).clamp(0.0, 1.0);
+        let has_prev = !self.search_icon_prev_key.is_empty() && t < 1.0;
+        if has_prev {
+            // Outgoing: rises, shrinks and fades (lyric-style).
+            let out_ease = 1.0 - (-6.0 * (t * trans_dur)).exp();
+            let out_alpha = 1.0 - smoothstep(0.0, 0.55, t);
+            let prev_bmp = if self.search_icon_prev_glyph {
+                None
+            } else {
+                self.search_icon_prev_bitmap.as_ref()
+            };
+            self.draw_search_icon_layer(
                 dc,
-                IconKind::Search,
-                icon_rect.x + icon_size * 0.5,
-                cy,
-                17.0,
-                accent_hex,
-                0.95,
+                icon_center,
+                icon_size,
+                is_dark,
+                prev_bmp,
+                out_alpha,
+                0.0,
+                -7.0 * out_ease,
+                1.0 - 0.20 * out_ease,
+            );
+        }
+        {
+            // Incoming: slides in from below-right, grows and fades in.
+            let in_t = smoothstep(0.06, 0.85, t);
+            let in_alpha = smoothstep(0.05, 0.45, t);
+            let from_y = 7.0 * (1.0 - in_t);
+            let from_x = 9.0 * (1.0 - t * t);
+            let scale = 0.80 + 0.20 * in_t;
+            let bmp_ref = cur_bmp.as_ref();
+            self.draw_search_icon_layer(
+                dc,
+                icon_center,
+                icon_size,
+                is_dark,
+                bmp_ref,
+                if has_prev || t < 1.0 { in_alpha } else { 1.0 },
+                from_x,
+                from_y,
+                scale,
             );
         }
 
@@ -1649,21 +1755,103 @@ impl IslandRenderer {
             w: avail_w,
             h: pill.h - 4.0,
         };
-        let shown_owned;
-        let shown: &str = if display.trim().is_empty() {
-            shown_owned = crate::i18n::tr("搜索…").to_string();
-            &shown_owned
-        } else {
-            &display
-        };
-        let col = if display.trim().is_empty() { muted_col } else { text_col };
-        unsafe {
-            self.solid_brush.SetColor(&col);
+
+        // Selection highlight (expands from the text midline).
+        if let Some((sa, sb)) = frame.sel {
+            if sb > sa && !display.is_empty() {
+                let before_a: String = display.chars().take(sa).collect();
+                let before_b: String = display.chars().take(sb).collect();
+                let xa = text_x
+                    + text_measure_raw(&self.dwrite_factory, &before_a, &self.fmt_search);
+                let xb = text_x
+                    + text_measure_raw(&self.dwrite_factory, &before_b, &self.fmt_search);
+                let anim = frame.sel_anim.clamp(0.0, 1.0);
+                let sel_h = (pill.h - 12.0).max(10.0) * (0.35 + 0.65 * anim);
+                let sel_rect = Rect {
+                    x: xa - 1.5,
+                    y: cy - sel_h * 0.5,
+                    w: (xb - xa + 3.0).max(4.0),
+                    h: sel_h,
+                };
+                let accent = self.accent_rgb;
+                unsafe {
+                    self.solid_brush.SetColor(&rgba(
+                        accent[0],
+                        accent[1],
+                        accent[2],
+                        0.34 * anim,
+                    ));
+                    dc.FillRoundedRectangle(
+                        &windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT {
+                            rect: sel_rect.d2d(),
+                            radiusX: 4.0,
+                            radiusY: 4.0,
+                        },
+                        &self.solid_brush,
+                    );
+                }
+            }
         }
-        draw_text_no_snap(dc, shown, &self.fmt_search, text_rect.d2d(), &self.solid_brush);
+
+        let query_empty = display.trim().is_empty();
+        if query_empty {
+            if let Some(hint) = frame.hint_word.as_deref() {
+                // Hint word with its own crossfade when it flips
+                // ("search" <-> "open", or in/out).
+                if self.search_hint_key != hint {
+                    self.search_hint_prev =
+                        std::mem::replace(&mut self.search_hint_key, hint.to_string());
+                    self.search_hint_since = Instant::now();
+                }
+                let hd = 0.34 / speed;
+                let ht = (self.search_hint_since.elapsed().as_secs_f32() / hd).clamp(0.0, 1.0);
+                let draw_word = |renderer: &mut Self, word: &str, alpha: f32, dy: f32| {
+                    if alpha <= 0.01 || word.is_empty() {
+                        return;
+                    }
+                    let mut col = muted_col;
+                    col.a *= alpha;
+                    unsafe {
+                        renderer.solid_brush.SetColor(&col);
+                    }
+                    let r = Rect { y: text_rect.y + dy, ..text_rect };
+                    draw_text_no_snap(dc, word, &renderer.fmt_search, r.d2d(), &renderer.solid_brush);
+                };
+                if !self.search_hint_prev.is_empty() && ht < 1.0 {
+                    let prev = self.search_hint_prev.clone();
+                    draw_word(
+                        self,
+                        &prev,
+                        1.0 - smoothstep(0.0, 0.5, ht),
+                        -5.0 * ht,
+                    );
+                }
+                draw_word(
+                    self,
+                    hint,
+                    smoothstep(0.15, 0.7, ht),
+                    5.0 * (1.0 - smoothstep(0.0, 0.8, ht)),
+                );
+            } else {
+                self.search_hint_key.clear();
+                self.search_hint_prev.clear();
+                let ph = crate::i18n::tr("搜索…");
+                unsafe {
+                    self.solid_brush.SetColor(&muted_col);
+                }
+                draw_text_no_snap(dc, &ph, &self.fmt_search, text_rect.d2d(), &self.solid_brush);
+            }
+        } else {
+            self.search_hint_key.clear();
+            self.search_hint_prev.clear();
+            unsafe {
+                self.solid_brush.SetColor(&text_col);
+            }
+            draw_text_no_snap(dc, &display, &self.fmt_search, text_rect.d2d(), &self.solid_brush);
+        }
 
         // --- Caret ---
-        if frame.caret_visible && !display.is_empty() {
+        if frame.caret_visible && !display.is_empty() && frame.sel.is_none() {
             let before: String = display.chars().take(caret_disp).collect();
             let before_w = text_measure_raw(&self.dwrite_factory, &before, &self.fmt_search);
             let caret_x = text_x + before_w;
@@ -1681,6 +1869,7 @@ impl IslandRenderer {
             }
         }
     }
+
 
     pub fn measure_toast_width(&mut self, gpu: &GpuContext, notif: &ToastNotification) -> f32 {
         if self.toast_measure_id == notif.id {

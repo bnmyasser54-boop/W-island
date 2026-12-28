@@ -602,6 +602,11 @@ pub struct IslandWindow {
     search_caret_visible: bool,
     search_last_blink: Instant,
     pending_search_url: Option<String>,
+    /// Text selection in raw-text char indices (start, end).
+    search_sel: Option<(usize, usize)>,
+    /// 0..1 selection highlight animation progress.
+    search_sel_anim: f32,
+    search_opened_at: Instant,
 }
 
 pub struct SearchFrame {
@@ -612,6 +617,15 @@ pub struct SearchFrame {
     pub icon_follow: bool,
     pub sites: Vec<crate::search::SearchSite>,
     pub default_idx: usize,
+    /// Selection range in *displayed* text char indices.
+    pub sel: Option<(usize, usize)>,
+    /// 0..1 selection animation progress.
+    pub sel_anim: f32,
+    /// "search"/"open" hint word shown when the query is empty but a
+    /// keyword prefix is active (None = show nothing).
+    pub hint_word: Option<String>,
+    /// Animation speed multiplier from settings.
+    pub anim_speed: f32,
 }
 
 fn insert_char(buf: &mut String, caret: &mut usize, ch: char) {
@@ -845,6 +859,9 @@ impl IslandWindow {
                 search_caret_visible: true,
                 search_last_blink: Instant::now(),
                 pending_search_url: None,
+                search_sel: None,
+                search_sel_anim: 0.0,
+                search_opened_at: Instant::now(),
                 track_blur_pulse: 0.0,
                 last_track_revision: None,
                 motion_enabled: system_animation_enabled(),
@@ -1434,6 +1451,9 @@ impl IslandWindow {
         }
         self.search_caret_visible = true;
         self.search_last_blink = Instant::now();
+        self.search_sel = None;
+        self.search_sel_anim = 0.0;
+        self.search_opened_at = Instant::now();
         self.active_toast = None;
         self.pending_banner = None;
         self.set_expanded(false);
@@ -1450,8 +1470,20 @@ impl IslandWindow {
         self.search_text.clear();
         self.search_caret = 0;
         self.search_prefill = None;
+        self.search_sel = None;
+        self.search_sel_anim = 0.0;
         self.set_search_focus(false);
         self.dirty = true;
+    }
+
+    fn delete_selection(&mut self) {
+        if let Some((a, b)) = self.search_sel.take() {
+            let start_b = char_to_byte_pub(&self.search_text, a);
+            let end_b = char_to_byte_pub(&self.search_text, b);
+            self.search_text.replace_range(start_b..end_b, "");
+            self.search_caret = a;
+            self.search_sel_anim = 0.0;
+        }
     }
 
     fn set_search_focus(&self, want_focus: bool) {
@@ -1516,11 +1548,19 @@ impl IslandWindow {
             return self.on_search_enter();
         }
         if ch == '\x1b' {
-            self.close_search();
+            if self.search_sel.is_some() {
+                self.search_sel = None;
+                self.dirty = true;
+            } else {
+                self.close_search();
+            }
             return true;
         }
         if ch.is_control() {
             return false;
+        }
+        if self.search_sel.is_some() {
+            self.delete_selection();
         }
         let mut buf = std::mem::take(&mut self.search_text);
         insert_char(&mut buf, &mut self.search_caret, ch);
@@ -1540,40 +1580,62 @@ impl IslandWindow {
         }
         match vk {
             0x1B => {
-                self.close_search();
+                if self.search_sel.is_some() {
+                    self.search_sel = None;
+                    self.dirty = true;
+                } else {
+                    self.close_search();
+                }
                 true
             }
             0x0D => self.on_search_enter(),
             0x08 => {
-                backspace_char(&mut self.search_text, &mut self.search_caret);
+                if self.search_sel.is_some() {
+                    self.delete_selection();
+                } else {
+                    backspace_char(&mut self.search_text, &mut self.search_caret);
+                }
                 self.search_caret_visible = true;
                 self.search_last_blink = Instant::now();
                 self.dirty = true;
                 true
             }
             0x2E => {
-                delete_char(&mut self.search_text, &mut self.search_caret);
+                if self.search_sel.is_some() {
+                    self.delete_selection();
+                } else {
+                    delete_char(&mut self.search_text, &mut self.search_caret);
+                }
                 self.search_caret_visible = true;
                 self.search_last_blink = Instant::now();
                 self.dirty = true;
                 true
             }
             0x25 => {
-                self.search_caret = self.search_caret.saturating_sub(1);
+                if let Some((a, _)) = self.search_sel.take() {
+                    self.search_caret = a;
+                } else {
+                    self.search_caret = self.search_caret.saturating_sub(1);
+                }
                 self.search_caret_visible = true;
                 self.search_last_blink = Instant::now();
                 self.dirty = true;
                 true
             }
             0x27 => {
-                let n = self.search_text.chars().count();
-                self.search_caret = (self.search_caret + 1).min(n);
+                if let Some((_, b)) = self.search_sel.take() {
+                    self.search_caret = b;
+                } else {
+                    let n = self.search_text.chars().count();
+                    self.search_caret = (self.search_caret + 1).min(n);
+                }
                 self.search_caret_visible = true;
                 self.search_last_blink = Instant::now();
                 self.dirty = true;
                 true
             }
             0x21 => {
+                self.search_sel = None;
                 self.search_caret = 0;
                 self.search_caret_visible = true;
                 self.search_last_blink = Instant::now();
@@ -1581,6 +1643,7 @@ impl IslandWindow {
                 true
             }
             0x24 => {
+                self.search_sel = None;
                 let n = self.search_text.chars().count();
                 self.search_caret = n;
                 self.search_caret_visible = true;
@@ -1589,14 +1652,43 @@ impl IslandWindow {
                 true
             }
             0x41 if ctrl => {
-                // Ctrl+A select all: caret to end (selection handled visually later).
+                // Ctrl+A: select all with an animated highlight.
                 let n = self.search_text.chars().count();
+                if n > 0 {
+                    self.search_sel = Some((0, n));
+                    self.search_sel_anim = 0.0;
+                }
                 self.search_caret = n;
+                self.search_caret_visible = true;
+                self.search_last_blink = Instant::now();
                 self.dirty = true;
+                true
+            }
+            0x43 if ctrl => {
+                let text = match self.search_sel {
+                    Some((a, b)) => self.search_text.chars().skip(a).take(b - a).collect::<String>(),
+                    None => self.search_text.clone(),
+                };
+                crate::settings::input::write_clipboard_unicode(&text);
+                true
+            }
+            0x58 if ctrl => {
+                let text = match self.search_sel {
+                    Some((a, b)) => self.search_text.chars().skip(a).take(b - a).collect::<String>(),
+                    None => self.search_text.clone(),
+                };
+                crate::settings::input::write_clipboard_unicode(&text);
+                if self.search_sel.is_some() {
+                    self.delete_selection();
+                    self.dirty = true;
+                }
                 true
             }
             0x56 if ctrl => {
                 if let Some(text) = crate::settings::input::read_clipboard_unicode() {
+                    if self.search_sel.is_some() {
+                        self.delete_selection();
+                    }
                     for ch in text.chars() {
                         if !ch.is_control() {
                             insert_char(&mut self.search_text, &mut self.search_caret, ch);
@@ -1606,10 +1698,6 @@ impl IslandWindow {
                     self.search_last_blink = Instant::now();
                     self.dirty = true;
                 }
-                true
-            }
-            0x43 if ctrl && shift => {
-                let _ = crate::settings::input::write_clipboard_unicode(&self.search_text);
                 true
             }
             _ => false,
@@ -1664,14 +1752,48 @@ impl IslandWindow {
         if !self.search_active {
             return None;
         }
+        let sites = cfg.all_search_sites();
+        let default_idx = cfg.search_default_index();
+        let (_, query) = crate::search::split_prefix(&self.search_text, &sites);
+        let qlen = query.chars().count();
+        let consumed_chars = self
+            .search_text
+            .chars()
+            .count()
+            .saturating_sub(qlen);
+        let sel = self
+            .search_sel
+            .map(|(a, b)| {
+                let da = a.saturating_sub(consumed_chars).min(qlen);
+                let db = b.saturating_sub(consumed_chars).min(qlen);
+                (da.min(db), da.max(db))
+            })
+            .filter(|(a, b)| a < b);
+        // Hint word ("search"/"open") when a keyword prefix is active and
+        // the query is still empty.
+        let hint_word = if cfg.search_open_hint && consumed_chars > 0 && query.trim().is_empty() {
+            crate::search::parse_query(&self.search_text, &sites, default_idx).map(|(site, _)| {
+                if site.has_search() {
+                    crate::i18n::tr("搜索").to_string()
+                } else {
+                    crate::i18n::tr("打开").to_string()
+                }
+            })
+        } else {
+            None
+        };
         Some(SearchFrame {
             text: self.search_text.clone(),
             caret: self.search_caret,
             caret_visible: self.search_caret_visible,
             fixed_mode: cfg.search_fixed_mode,
             icon_follow: cfg.search_icon_mode_parsed() == crate::search::SearchIconMode::FollowEngine,
-            sites: cfg.all_search_sites(),
-            default_idx: cfg.search_default_index(),
+            sites,
+            default_idx,
+            sel,
+            sel_anim: self.search_sel_anim,
+            hint_word,
+            anim_speed: cfg.search_anim_speed,
         })
     }
 
@@ -2283,7 +2405,17 @@ impl IslandWindow {
             return;
         }
         if self.search_active {
-            // Search bar owns the island: no hover expand/collapse.
+            // Search bar owns the island: no hover expand/collapse. But if
+            // another window took the foreground (click outside / Alt+Tab),
+            // dismiss the bar — this is the reliable close path.
+            if self.search_opened_at.elapsed() > Duration::from_millis(250) {
+                use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+                let fg = unsafe { GetForegroundWindow() };
+                if !fg.is_invalid() && fg != self.hwnd {
+                    self.close_search();
+                    self.dirty = true;
+                }
+            }
             return;
         }
         let show_secs = !cfg.island_position.is_side()
@@ -4019,6 +4151,13 @@ impl IslandWindow {
             self.side_lyric_scroll_since = None;
             (0.0, false)
         };
+        // Selection highlight animation while searching.
+        if self.search_active && self.search_sel.is_some() && self.search_sel_anim < 1.0 {
+            let speed = cfg.search_anim_speed.max(0.05);
+            self.search_sel_anim =
+                (self.search_sel_anim + dt * 3.2 * speed).min(1.0);
+            self.dirty = true;
+        }
         // Caret blink while searching.
         if self.search_active
             && self.search_last_blink.elapsed() >= Duration::from_millis(530)
@@ -4074,9 +4213,14 @@ impl IslandWindow {
         self.composition.set_root_opacity(passthrough_opacity);
 
         let was_morph_active = self.is_morph_active();
-        let a1 = self.width_spring.update(dt, 0.05);
-        let a2 = self.height_spring.update(dt, 0.05);
-        let a3 = self.radius_spring.update(dt, 0.05);
+        let spring_dt = if self.search_active {
+            dt * cfg.search_anim_speed.max(0.05)
+        } else {
+            dt
+        };
+        let a1 = self.width_spring.update(spring_dt, 0.05);
+        let a2 = self.height_spring.update(spring_dt, 0.05);
+        let a3 = self.radius_spring.update(spring_dt, 0.05);
         let a4 = self.morph_spring.update(dt, 0.001);
         let a_clip_pos = self.clipboard_cat_pos.update(dt, 0.002);
         let a_clip_alpha = self.clipboard_cat_alpha.update(dt, 0.002);

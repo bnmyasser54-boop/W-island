@@ -1143,6 +1143,9 @@ pub enum ResetField {
     HotkeyToggleSearch,
     SearchWidgetEnabled,
     SearchFixedMode,
+    SearchStripIcon,
+    SearchOpenHint,
+    SearchAnimSpeed,
 }
 
 impl ResetField {
@@ -1363,6 +1366,9 @@ impl ResetField {
                         && cfg.search_expand_mode != def.search_expand_mode)
             }
             Self::SearchFixedMode => cfg.search_fixed_mode != def.search_fixed_mode,
+            Self::SearchStripIcon => cfg.search_show_strip_icon != def.search_show_strip_icon,
+            Self::SearchOpenHint => cfg.search_open_hint != def.search_open_hint,
+            Self::SearchAnimSpeed => (cfg.search_anim_speed - def.search_anim_speed).abs() > 0.01,
         }
     }
 
@@ -1592,6 +1598,9 @@ impl ResetField {
                 cfg.search_expand_mode = def.search_expand_mode;
             }
             Self::SearchFixedMode => cfg.search_fixed_mode = def.search_fixed_mode,
+            Self::SearchStripIcon => cfg.search_show_strip_icon = def.search_show_strip_icon,
+            Self::SearchOpenHint => cfg.search_open_hint = def.search_open_hint,
+            Self::SearchAnimSpeed => cfg.search_anim_speed = def.search_anim_speed,
         }
         true
     }
@@ -1693,6 +1702,9 @@ pub enum ControlId {
     ToggleDiskWidget,
     ToggleSearchWidget,
     ToggleSearchFixedMode,
+    ToggleSearchStripIcon,
+    ToggleSearchOpenHint,
+    SliderSearchAnimSpeed,
     SearchSiteDelete(usize),
     SearchSiteEdit(usize),
     SearchSiteDefault(usize),
@@ -3290,6 +3302,16 @@ impl SettingsWindow {
             ControlId::ToggleSearchFixedMode => {
                 cfg.search_fixed_mode = !cfg.search_fixed_mode;
                 logger::info("SETTINGS", &format!("Search fixed mode -> {}", cfg.search_fixed_mode));
+                SettingsAction::ConfigChanged
+            }
+            ControlId::ToggleSearchStripIcon => {
+                cfg.search_show_strip_icon = !cfg.search_show_strip_icon;
+                logger::info("SETTINGS", &format!("Search strip icon -> {}", cfg.search_show_strip_icon));
+                SettingsAction::ConfigChanged
+            }
+            ControlId::ToggleSearchOpenHint => {
+                cfg.search_open_hint = !cfg.search_open_hint;
+                logger::info("SETTINGS", &format!("Search open hint -> {}", cfg.search_open_hint));
                 SettingsAction::ConfigChanged
             }
             ControlId::BtnSearchSiteAdd => {
@@ -8840,7 +8862,7 @@ impl SettingsWindow {
         }
         let chips_lines = chip_layout.last().map(|&(_, _, yy)| yy).unwrap_or(0.0);
         let engine_block_h = row_h + chips_lines + chip_line_step + 2.0;
-        let group_h = row_h * 2.0 + engine_block_h;
+        let group_h = row_h * 5.0 + engine_block_h;
         let group_card = Rect { x: cx, y, w: cw, h: group_h };
         draw_card(&self.dc, group_card, theme);
 
@@ -8891,8 +8913,101 @@ impl SettingsWindow {
             theme,
         );
 
+        // Strip-icon visibility toggle.
+        let r1b = Rect { x: cx, y: y + row_h * 2.0, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            r1b,
+            IconKind::Search,
+            "在灵动岛显示搜索图标",
+            "收起时在岛上显示搜索图标，点击即可打开搜索栏",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            88.0,
+        );
+        let t_strip = Rect {
+            x: r1b.x + r1b.w - 78.0,
+            y: r1b.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        self.zones.push(HitZone { id: ControlId::ToggleSearchStripIcon, rect: t_strip });
+        draw_toggle(
+            &self.dc,
+            t_strip,
+            cfg.search_show_strip_icon,
+            self.hovered == Some(ControlId::ToggleSearchStripIcon),
+            theme,
+        );
+        self.push_reset_btn(r1b, ResetField::SearchStripIcon, cfg, theme);
+
+        // Open/search hint word toggle.
+        let r1c = Rect { x: cx, y: y + row_h * 3.0, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            r1c,
+            IconKind::Sparkles,
+            "输入前缀后显示提示词",
+            "输入站点关键词后，在输入框显示“搜索”或“打开”提示",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            88.0,
+        );
+        let t_hint = Rect {
+            x: r1c.x + r1c.w - 78.0,
+            y: r1c.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        self.zones.push(HitZone { id: ControlId::ToggleSearchOpenHint, rect: t_hint });
+        draw_toggle(
+            &self.dc,
+            t_hint,
+            cfg.search_open_hint,
+            self.hovered == Some(ControlId::ToggleSearchOpenHint),
+            theme,
+        );
+        self.push_reset_btn(r1c, ResetField::SearchOpenHint, cfg, theme);
+
+        // Animation speed slider.
+        let r1d = Rect { x: cx, y: y + row_h * 4.0, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            r1d,
+            IconKind::Bounce,
+            "动画速度",
+            "搜索栏呼出与图标过渡动画的播放速度",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            232.0,
+        );
+        let s_anim = Rect {
+            x: r1d.x + r1d.w - 38.0 - 128.0,
+            y: r1d.y + (row_h - 24.0) * 0.5,
+            w: 128.0,
+            h: 24.0,
+        };
+        push_zone_clipped(&mut self.zones, ControlId::SliderSearchAnimSpeed, s_anim);
+        draw_slider(
+            &self.dc,
+            s_anim,
+            ((cfg.search_anim_speed - 0.4) / 1.6).clamp(0.0, 1.0),
+            &format!("{}%", (cfg.search_anim_speed * 100.0).round() as u32),
+            self.hovered == Some(ControlId::SliderSearchAnimSpeed),
+            self.dragging_slider == Some(ControlId::SliderSearchAnimSpeed),
+            theme,
+            &self.fmt_badge,
+        );
+        self.push_reset_btn_clipped(r1d, ResetField::SearchAnimSpeed, cfg, theme, 0.0);
+
         // Default engine: header row + wrapped chips block below it.
-        let r2 = Rect { x: cx, y: y + row_h * 2.0, w: cw, h: engine_block_h };
+        let r2 = Rect { x: cx, y: y + row_h * 5.0, w: cw, h: engine_block_h };
         draw_setting_row_header(
             &self.dc,
             &mut self.svg,
@@ -9984,6 +10099,13 @@ fn apply_slider_ratio(id: ControlId, ratio: f32, cfg: &mut AppConfig) -> bool {
             let v = (r * MAX_SPRING_BOUNCE as f32).round() as u32;
             if cfg.spring_bounce != v {
                 cfg.spring_bounce = v;
+                return true;
+            }
+        }
+        ControlId::SliderSearchAnimSpeed => {
+            let v = 0.4 + r * 1.6;
+            if (cfg.search_anim_speed - v).abs() > 0.01 {
+                cfg.search_anim_speed = v;
                 return true;
             }
         }

@@ -1232,6 +1232,15 @@ unsafe extern "system" fn island_wndproc(
                     handled = true;
                 }
             }
+            WM_ACTIVATE => {
+                // Lost activation while searching -> dismiss (safety net
+                // alongside the foreground poll in poll_cursor).
+                if (wparam.0 & 0xFFFF) == 0 && app.island.is_search_active() {
+                    app.island.close_search();
+                    app.island.mark_dirty();
+                    handled = true;
+                }
+            }
             WM_HOTKEY => {
                 let id = wparam.0 as i32;
                 let mut touched = false;

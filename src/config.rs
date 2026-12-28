@@ -481,6 +481,16 @@ pub struct AppConfig {
     /// grows with the typed text.
     #[serde(default)]
     pub search_fixed_mode: bool,
+    /// Show the search glyph in the compact island strip.
+    #[serde(default = "default_true")]
+    pub search_show_strip_icon: bool,
+    /// When a keyword prefix is active but the query is empty, show the
+    /// "search"/"open" hint word in the bar.
+    #[serde(default = "default_true")]
+    pub search_open_hint: bool,
+    /// Multiplier for search-bar size/icon animations (0.4x .. 2.0x).
+    #[serde(default = "default_search_anim_speed")]
+    pub search_anim_speed: f32,
     #[serde(deserialize_with = "deserialize_widget_expand_mode")]
     pub search_expand_mode: WidgetExpandMode,
     /// User-defined search sites (built-ins are merged at runtime).
@@ -494,6 +504,14 @@ pub struct AppConfig {
     pub search_icon_mode: String,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_search_anim_speed() -> f32 {
+    1.0
 }
 
 fn default_search_default_engine() -> String {
@@ -654,6 +672,9 @@ impl Default for AppConfig {
             disk_expanded_style: DiskExpandedStyle::DriveList,
             search_widget_enabled: true,
             search_fixed_mode: false,
+            search_show_strip_icon: true,
+            search_open_hint: true,
+            search_anim_speed: default_search_anim_speed(),
             search_expand_mode: WidgetExpandMode::Expandable,
             search_sites: Vec::new(),
             search_default_engine: default_search_default_engine(),
@@ -985,6 +1006,10 @@ impl AppConfig {
             if !matches!(self.search_icon_mode.as_str(), "follow" | "unified") {
                 self.search_icon_mode = default_search_icon_mode();
             }
+            if !self.search_anim_speed.is_finite() {
+                self.search_anim_speed = default_search_anim_speed();
+            }
+            self.search_anim_speed = self.search_anim_speed.clamp(0.4, 2.0);
         }
         self.sync_widget_order();
         let mut order = Vec::with_capacity(WidgetKind::COUNT);
