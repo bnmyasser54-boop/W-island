@@ -4499,7 +4499,10 @@ impl IslandWindow {
                 && matches!(self.lyric_current, LyricSlotOwned::Text(_))
                 && self.lyric_secondary.is_some();
             let track_supports_dual = matched_lyric_track.is_some_and(|t| {
-                t.lines.len() >= 2 || t.lines.iter().any(|l| l.translation.is_some())
+                t.lines.len() >= 2
+                    || t.lines
+                        .iter()
+                        .any(|l| l.translation.is_some() || l.bg.is_some())
             });
             let dual_height_active = dual_active
                 || (cfg.lyrics_enabled

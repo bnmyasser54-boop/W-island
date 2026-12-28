@@ -117,6 +117,12 @@ impl LyricTrack {
         if !allow_dual {
             return (None, false);
         }
+        if let Some(ref bg) = self.lines[idx].bg {
+            let trimmed = bg.trim();
+            if !trimmed.is_empty() {
+                return (Some(trimmed), false);
+            }
+        }
         if let Some(ref tr) = self.lines[idx].translation {
             let trimmed = tr.trim();
             if !trimmed.is_empty() {
@@ -1350,6 +1356,7 @@ mod tests {
             explicit_interlude_after: false,
             words: Vec::new(),
             translation: None,
+            bg: None,
         }
     }
 

@@ -1512,6 +1512,7 @@ fn parse_kuwo_lrclist(mut raw_entries: Vec<(f64, String)>) -> Vec<LyricLine> {
             time_secs: ts,
             text: into_trimmed_string(body),
             translation: None,
+            bg: None,
             explicit_interlude_after: false,
             words: Vec::new(),
         });

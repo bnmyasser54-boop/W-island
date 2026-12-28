@@ -13,6 +13,9 @@ pub struct LyricLine {
     pub time_secs: f64,
     pub text: String,
     pub translation: Option<String>,
+    /// Background vocals (TTML `ttm:role="x-bg"`), shown under the line like
+    /// a translation in the dual-line layout.
+    pub bg: Option<String>,
     pub explicit_interlude_after: bool,
     pub words: Vec<LyricWord>,
 }
@@ -225,6 +228,7 @@ pub(crate) fn finalize_sorted_timed_lines(raw_entries: Vec<(f64, String)>) -> Ve
             time_secs: ts,
             text: into_trimmed_string(body),
             translation: None,
+            bg: None,
             explicit_interlude_after: false,
             words: Vec::new(),
         });
@@ -412,6 +416,7 @@ pub fn finalize_yrc_line(line_start_ms: u64, text: String, mut words: Vec<LyricW
         time_secs,
         text: clean_text,
         translation: None,
+        bg: None,
         explicit_interlude_after: false,
         words,
     })
@@ -691,6 +696,18 @@ fn find_ttml_tag(raw: &str, from: usize, name: &str) -> Option<(usize, usize)> {
     None
 }
 
+/// A span marked `role="x-bg"` (ttm:role) holds background vocals.
+fn ttml_is_bg_tag(tag: &str) -> bool {
+    tag.contains("role=\"x-bg\"") || tag.contains("role='x-bg'")
+}
+
+fn push_ttml_bg_text(bg: &mut String, chunk: &str) {
+    let decoded = decode_xml_entities(chunk);
+    if !decoded.is_empty() {
+        bg.push_str(&decoded);
+    }
+}
+
 fn push_ttml_text(text: &mut String, utf16_cursor: &mut usize, chunk: &str) -> bool {
     let decoded = decode_xml_entities(chunk);
     if decoded.is_empty() {
@@ -724,43 +741,56 @@ pub fn parse_ttml_lyrics(raw: &str) -> Vec<LyricLine> {
         };
 
         let mut text = String::new();
+        let mut bg_text = String::new();
         let mut words: Vec<LyricWord> = Vec::new();
         let mut utf16_cursor = 0usize;
-        let mut stack: Vec<(Option<f64>, Option<f64>, usize)> = Vec::new();
+        // (begin, end, utf16 start, is background vocal)
+        let mut stack: Vec<(Option<f64>, Option<f64>, usize, bool)> = Vec::new();
         // Text outside a timed span means the line is only line-synced.
         let mut untimed_text = false;
         let mut j = 0usize;
 
         while j < inner.len() {
+            let in_bg = stack.last().is_some_and(|s| s.3);
             let at = match inner[j..].find('<') {
                 Some(rel) => j + rel,
                 None => {
-                    let solid = push_ttml_text(&mut text, &mut utf16_cursor, &inner[j..]);
-                    if solid && (stack.is_empty() || stack.iter().any(|s| s.0.is_none())) {
-                        untimed_text = true;
+                    if in_bg {
+                        push_ttml_bg_text(&mut bg_text, &inner[j..]);
+                    } else {
+                        let solid = push_ttml_text(&mut text, &mut utf16_cursor, &inner[j..]);
+                        if solid && (stack.is_empty() || stack.iter().any(|s| s.0.is_none())) {
+                            untimed_text = true;
+                        }
                     }
                     break;
                 }
             };
             if at > j {
-                let solid = push_ttml_text(&mut text, &mut utf16_cursor, &inner[j..at]);
-                if solid && (stack.is_empty() || stack.iter().any(|s| s.0.is_none())) {
-                    untimed_text = true;
+                if in_bg {
+                    push_ttml_bg_text(&mut bg_text, &inner[j..at]);
+                } else {
+                    let solid = push_ttml_text(&mut text, &mut utf16_cursor, &inner[j..at]);
+                    if solid && (stack.is_empty() || stack.iter().any(|s| s.0.is_none())) {
+                        untimed_text = true;
+                    }
                 }
             }
             let Some(tend) = inner[at..].find('>').map(|r| at + r + 1) else { break };
             let inner_tag = &inner[at..tend];
             if inner_tag.starts_with("</") {
                 if inner_tag.starts_with("</span") {
-                    if let Some((b, e, start)) = stack.pop() {
-                        if let (Some(b), Some(e)) = (b, e) {
-                            if utf16_cursor > start {
-                                words.push(LyricWord {
-                                    start_secs: b,
-                                    end_secs: e.max(b + 0.02),
-                                    utf16_start: start,
-                                    utf16_end: utf16_cursor,
-                                });
+                    if let Some((b, e, start, bg)) = stack.pop() {
+                        if !bg {
+                            if let (Some(b), Some(e)) = (b, e) {
+                                if utf16_cursor > start {
+                                    words.push(LyricWord {
+                                        start_secs: b,
+                                        end_secs: e.max(b + 0.02),
+                                        utf16_start: start,
+                                        utf16_end: utf16_cursor,
+                                    });
+                                }
                             }
                         }
                     }
@@ -768,14 +798,19 @@ pub fn parse_ttml_lyrics(raw: &str) -> Vec<LyricLine> {
             } else if inner_tag.starts_with("<span") && !inner_tag.ends_with("/>") {
                 let b = ttml_attr(inner_tag, "begin").and_then(|v| ttml_time_secs(&v));
                 let e = ttml_attr(inner_tag, "end").and_then(|v| ttml_time_secs(&v));
-                stack.push((b, e, utf16_cursor));
+                let bg = in_bg || ttml_is_bg_tag(inner_tag);
+                stack.push((b, e, utf16_cursor, bg));
             }
             j = tend;
         }
 
         let line_start_ms = (begin.max(0.0) * 1000.0).round() as u64;
         let words = if untimed_text { Vec::new() } else { words };
-        if let Some(line) = finalize_yrc_line(line_start_ms, text, words) {
+        if let Some(mut line) = finalize_yrc_line(line_start_ms, text, words) {
+            let bg = bg_text.trim();
+            if !bg.is_empty() {
+                line.bg = Some(bg.to_string());
+            }
             out.push(line);
         }
     }
@@ -820,6 +855,26 @@ mod tests {
         assert!(lines[1].words.is_empty());
         assert_eq!(lines[2].words.len(), 2);
         assert_eq!((lines[2].words[1].utf16_start, lines[2].words[1].utf16_end), (3, 6));
+    }
+
+    #[test]
+    fn ttml_background_vocals_become_the_secondary_line() {
+        let raw = r#"<tt xmlns="http://www.w3.org/ns/ttml">
+  <body><div>
+    <p begin="00:00:10.000" end="00:00:14.000"><span begin="00:00:10.000" end="00:00:10.500">Hello</span> <span begin="00:00:10.500" end="00:00:11.000">world</span><span ttm:role="x-bg"><span begin="00:00:11.500" end="00:00:12.500">(yeah)</span></span></p>
+    <p begin="00:00:14.000" end="00:00:16.000">Plain line</p>
+  </div></body>
+</tt>"#;
+        let lines = parse_ttml_lyrics(raw);
+        assert_eq!(lines.len(), 2);
+        // The main text keeps its syllable timings.
+        assert_eq!(lines[0].text, "Hello world");
+        assert_eq!(lines[0].words.len(), 2);
+        assert_eq!(lines[0].words[0].start_secs, 10.0);
+        assert_eq!((lines[0].words[1].utf16_start, lines[0].words[1].utf16_end), (6, 11));
+        // The background vocals go to their own line, not into the main text.
+        assert_eq!(lines[0].bg.as_deref(), Some("(yeah)"));
+        assert!(lines[1].bg.is_none());
     }
 
     #[test]
