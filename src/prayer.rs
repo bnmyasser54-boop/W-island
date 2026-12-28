@@ -446,6 +446,9 @@ impl PrayerAlerts {
 pub struct PrayerSnapshot {
     pub valid: bool,
     pub city: String,
+    /// Unix seconds when this snapshot was taken, so the countdown can keep
+    /// ticking between two minute ticks instead of standing still.
+    pub captured_unix: u64,
     /// Minutes after midnight for the six rows.
     pub times: [f32; PRAYER_ROWS],
     /// Row of the next prayer (never sunrise).
@@ -504,6 +507,10 @@ pub fn snapshot_now(
     let mut snap = PrayerSnapshot {
         valid: true,
         city: city.to_string(),
+        captured_unix: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
         times: [
             times[0] as f32,
             times[1] as f32,

@@ -4,9 +4,16 @@ pub(super) const RELAY_HEADER_Y: f32 = 308.0;
 pub(super) const RELAY_TOP: f32 = 326.0;
 pub(super) const FEATURE_HEADER_Y: f32 = 400.0;
 pub(super) const FEATURE_TOP: f32 = 418.0;
+/// Bottom of the scrollable widget list: the rail's lower edge minus a margin,
+/// so the last row (and its hover pill) is never cut off by the window edge.
+pub(super) const FEATURE_BOTTOM: f32 = super::SETTINGS_H_DIP - 12.0 - 14.0;
 pub(super) const STEP: f32 = 30.0;
 pub(super) const ROW_H: f32 = 28.0;
 const GRIP_FADE_DURATION: f32 = 0.2;
+/// How fast the list scrolls while a row is dragged against its top or bottom edge.
+const DRAG_SCROLL_SPEED: f32 = 240.0;
+/// The band at either end of the list that starts the drag auto-scroll.
+const DRAG_SCROLL_MARGIN: f32 = 22.0;
 
 pub(super) struct Sidebar {
     pub order: Vec<WidgetKind>,
@@ -15,23 +22,16 @@ pub(super) struct Sidebar {
     pub floating: Option<WidgetKind>,
     pub dragging: bool,
     pub lift: f32,
-    /// Row spacing of the widget group: shrinks so every widget fits the
-    /// window's height.
-    feat_step: f32,
+    /// How far the widget list is scrolled (0 = first row at FEATURE_TOP).
+    pub scroll: f32,
+    /// Where the scroll is heading; `scroll` eases towards it.
+    pub scroll_target: f32,
+    /// The furthest the widget list can scroll; 0 when every row fits.
+    pub max_scroll: f32,
+    /// The pointer's y in view coordinates while a row is being dragged,
+    /// used to scroll the list when it nears an edge.
+    pointer_y: f32,
     grab: f32,
-}
-
-/// Row spacing for `count` widget rows that fits above the window's bottom.
-fn feature_step(count: usize) -> f32 {
-    // The rail's bottom edge is RAIL_INSET above the window bottom; keep a
-    // margin so the last row (and its hover pill) is never cut off.
-    let rail_bottom = super::SETTINGS_H_DIP - 12.0;
-    let avail = rail_bottom - 14.0 - FEATURE_TOP - ROW_H;
-    if count <= 1 {
-        STEP
-    } else {
-        STEP.min(avail / (count - 1) as f32).max(ROW_H + 1.0)
-    }
 }
 
 impl Sidebar {
@@ -53,16 +53,17 @@ impl Sidebar {
             .iter()
             .filter(|k| !k.is_relay_section())
             .count();
-        let feat_step = feature_step(feat_count);
         for &kind in &normalized {
             if kind.is_relay_section() {
                 y[kind.index()] = RELAY_TOP + relay_i as f32 * STEP;
                 relay_i += 1;
             } else {
-                y[kind.index()] = FEATURE_TOP + feat_i as f32 * feat_step;
+                y[kind.index()] = FEATURE_TOP + feat_i as f32 * STEP;
                 feat_i += 1;
             }
         }
+        let view_h = FEATURE_BOTTOM - FEATURE_TOP;
+        let max_scroll = (feat_count as f32 * STEP - view_h).max(0.0);
         Self {
             order: normalized,
             y,
@@ -70,18 +71,59 @@ impl Sidebar {
             floating: None,
             dragging: false,
             lift: 0.0,
-            feat_step,
+            scroll: 0.0,
+            scroll_target: 0.0,
+            max_scroll,
+            pointer_y: 0.0,
             grab: 0.0,
+        }
+    }
+
+    /// Scrolls the widget list by `delta` pixels (positive = down). Returns
+    /// whether the target moved.
+    pub fn scroll_by(&mut self, delta: f32) -> bool {
+        if self.max_scroll <= 0.5 {
+            return false;
+        }
+        let next = (self.scroll_target + delta).clamp(0.0, self.max_scroll);
+        let changed = (next - self.scroll_target).abs() > 0.01;
+        self.scroll_target = next;
+        changed
+    }
+
+    /// Scrolls just enough to bring `kind`'s row into view.
+    pub fn reveal(&mut self, kind: WidgetKind) {
+        if kind.is_relay_section() || self.max_scroll <= 0.5 {
+            return;
+        }
+        let top = self.y[kind.index()];
+        let bottom = top + ROW_H;
+        if top - self.scroll_target < FEATURE_TOP {
+            self.scroll_target = (top - FEATURE_TOP).clamp(0.0, self.max_scroll);
+        } else if bottom - self.scroll_target > FEATURE_BOTTOM {
+            self.scroll_target = (bottom - FEATURE_BOTTOM).clamp(0.0, self.max_scroll);
+        }
+    }
+
+    /// Where the scroll thumb sits, 0..=1.
+    pub fn scroll_fraction(&self) -> f32 {
+        if self.max_scroll <= 0.5 {
+            0.0
+        } else {
+            (self.scroll / self.max_scroll).clamp(0.0, 1.0)
         }
     }
 
     pub fn begin(&mut self, kind: WidgetKind, pointer: f32) {
         self.floating = Some(kind);
         self.dragging = true;
-        self.grab = pointer - self.y[kind.index()];
+        self.pointer_y = pointer;
+        // Rows live in list coordinates; the pointer is in view coordinates.
+        self.grab = pointer + self.scroll - self.y[kind.index()];
     }
 
     pub fn move_to(&mut self, pointer: f32) {
+        self.pointer_y = pointer;
         let Some(kind) = self.floating.filter(|_| self.dragging) else {
             return;
         };
@@ -96,9 +138,9 @@ impl Sidebar {
             return;
         }
         let top = if is_relay { RELAY_TOP } else { FEATURE_TOP };
-        let step = if is_relay { STEP } else { self.feat_step };
+        let step = STEP;
         let max_slot = group_positions.len() - 1;
-        let y = (pointer - self.grab).clamp(top, top + max_slot as f32 * step);
+        let y = (pointer + self.scroll - self.grab).clamp(top, top + max_slot as f32 * step);
         self.y[kind.index()] = y;
         let target_slot = (((y - top) / step).round() as usize).min(max_slot);
         let old_group_slot = group_positions
@@ -139,7 +181,7 @@ impl Sidebar {
                 relay_i += 1;
                 ty
             } else {
-                let ty = FEATURE_TOP + feat_i as f32 * self.feat_step;
+                let ty = FEATURE_TOP + feat_i as f32 * STEP;
                 feat_i += 1;
                 ty
             };
@@ -153,6 +195,27 @@ impl Sidebar {
             } else {
                 moving = true;
             }
+        }
+        // Dragging a row against the list's top or bottom edge scrolls it.
+        if self.dragging && self.floating.is_some_and(|k| !k.is_relay_section()) {
+            let dir = if self.pointer_y < FEATURE_TOP + DRAG_SCROLL_MARGIN {
+                -1.0
+            } else if self.pointer_y > FEATURE_BOTTOM - DRAG_SCROLL_MARGIN {
+                1.0
+            } else {
+                0.0
+            };
+            if dir != 0.0 {
+                self.scroll_target =
+                    (self.scroll_target + dir * DRAG_SCROLL_SPEED * clamped_dt).clamp(0.0, self.max_scroll);
+            }
+        }
+        let scroll_diff = self.scroll_target - self.scroll;
+        if scroll_diff.abs() > 0.05 {
+            self.scroll += scroll_diff * t;
+            moving = true;
+        } else {
+            self.scroll = self.scroll_target;
         }
         let target = if self.dragging { 1.0 } else { 0.0 };
         self.lift += (target - self.lift) * t;
@@ -186,6 +249,32 @@ impl Sidebar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn widget_list_scrolls_when_rows_overflow_the_rail() {
+        let mut s = Sidebar::new(&WidgetKind::ALL);
+        // Ten widget rows do not fit between FEATURE_TOP and FEATURE_BOTTOM.
+        assert!(s.max_scroll > 0.0);
+        let last = s.y[WidgetKind::Prayer.index()] + ROW_H;
+        assert!(last > FEATURE_BOTTOM);
+        // Revealing the last row brings it inside the visible band.
+        s.reveal(WidgetKind::Prayer);
+        assert!(last - s.scroll_target <= FEATURE_BOTTOM + 0.01);
+        // The wheel cannot scroll past either end.
+        s.scroll_by(-1000.0);
+        assert_eq!(s.scroll_target, 0.0);
+        assert!(s.scroll_by(1000.0));
+        assert_eq!(s.scroll_target, s.max_scroll);
+        // It eases towards the target over a few frames.
+        s.scroll = 0.0;
+        s.scroll_target = s.max_scroll;
+        assert!(s.advance(1.0 / 60.0, None));
+        assert!(s.scroll > 0.0 && s.scroll < s.max_scroll);
+        for _ in 0..120 {
+            s.advance(1.0 / 60.0, None);
+        }
+        assert_eq!(s.scroll, s.max_scroll);
+    }
+
     #[test]
     fn drag_crosses_multiple_slots_and_settles_without_overshoot() {
         let mut s = Sidebar::new(&WidgetKind::ALL);

@@ -4973,7 +4973,24 @@ impl IslandWindow {
         if !seasonal_active {
             self.renderer.release_seasonal();
         }
+        // The prayer card's sky (stars, the sun's arc) and the strip's
+        // alternate text both move on their own, so keep drawing while they are on.
+        let prayer_card_active = !side_mode
+            && self.expanded
+            && self.expanded_target
+                == crate::widgets::ExpandedTarget::Widget(crate::widgets::WidgetKind::Prayer)
+            && cfg.prayer_widget_enabled
+            && self.motion_enabled
+            && self.active_toast.is_none()
+            && self.active_banner.is_none();
+        let prayer_strip_active = !side_mode
+            && cfg.prayer_widget_enabled
+            && cfg.prayer_display_mode == crate::prayer::PrayerDisplayMode::Alternate
+            && self.motion_enabled
+            && crate::widgets::prayer_alt_transitioning();
+        let prayer_anim = prayer_card_active || prayer_strip_active;
         let fast_animating = morph_active
+            || prayer_anim
             || self.cover_transition > 0.0
             || self.banner_phase != 0
             || self.track_blur_pulse > 0.0
@@ -5595,6 +5612,9 @@ impl IslandWindow {
             (false, false, true) => ambient_ms,
             _ => 0,
         };
+        if prayer_anim {
+            self.dirty = true;
+        }
         self.set_frame_timer(timer_ms);
     }
 

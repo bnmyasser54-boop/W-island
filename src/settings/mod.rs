@@ -2638,6 +2638,27 @@ impl SettingsWindow {
                 }
             }
         }
+        // 侧边栏控件列表：光标停在列表上时，滚轮先滚动列表，到头再滚整页
+        if self.sidebar.max_scroll > 0.5 && self.open_dropdown.is_none() {
+            let mut pt = POINT::default();
+            let mut rc = RECT::default();
+            if unsafe { GetCursorPos(&mut pt).is_ok() && GetWindowRect(self.hwnd, &mut rc).is_ok() } {
+                let scale = self.dpi / 96.0;
+                let (lx, ly) = ((pt.x - rc.left) as f32 / scale, (pt.y - rc.top) as f32 / scale);
+                if lx <= RAIL_INSET + RAIL_W + 4.0
+                    && ly >= sidebar::FEATURE_TOP
+                    && ly <= sidebar::FEATURE_BOTTOM
+                {
+                    let step = -(delta as f32 / 120.0) * sidebar::STEP;
+                    if self.sidebar.scroll_by(step) {
+                        self.sidebar_tick = Instant::now();
+                        self.sidebar_animating = true;
+                        self.last_activity_at = Instant::now();
+                        return true;
+                    }
+                }
+            }
+        }
         if self.max_scroll_y <= 0.5 {
             return false;
         }
@@ -3095,6 +3116,11 @@ impl SettingsWindow {
                 let (tab, title, _) = search::ITEMS[index];
                 if !search::visible(cfg, tab, title) { return SettingsAction::None; }
                 self.active_tab = search::ITEMS[index].0;
+                if let Some(kind) = widget_kind_for_tab(self.active_tab) {
+                    self.sidebar.reveal(kind);
+                    self.sidebar_tick = Instant::now();
+                    self.sidebar_animating = true;
+                }
                 self.search_highlight = Some((index, Instant::now(), None));
                 self.search_text.clear();
                 self.search_focused = false;
@@ -3109,6 +3135,7 @@ impl SettingsWindow {
             ControlId::SidebarGrip(kind) => {
                 self.sidebar.begin(kind, ly);
                 self.sidebar_tick = Instant::now();
+                self.sidebar_animating = true;
                 unsafe { SetCapture(self.hwnd); }
                 SettingsAction::None
             }
@@ -3152,6 +3179,11 @@ impl SettingsWindow {
                 self.active_tab = tab;
                 self.scroll_y = 0.0;
                 self.max_scroll_y = 0.0;
+                if let Some(kind) = widget_kind_for_tab(tab) {
+                    self.sidebar.reveal(kind);
+                    self.sidebar_tick = Instant::now();
+                    self.sidebar_animating = true;
+                }
                 self.sync_telemetry_timer();
                 SettingsAction::None
             }
@@ -4403,6 +4435,12 @@ impl SettingsWindow {
             if self.sidebar.floating != Some(kind) { order[n] = kind; n += 1; }
         }
         if let Some(kind) = self.sidebar.floating { order[n] = kind; }
+        // The widget rows scroll inside [FEATURE_TOP, FEATURE_BOTTOM]; the rail
+        // below the relay section stays put.
+        let list_scroll = self.sidebar.scroll;
+        let list_top = sidebar::FEATURE_TOP;
+        let list_bottom = sidebar::FEATURE_BOTTOM;
+        let zone_mark = self.zones.len();
         for kind in order {
             let (tab, icon) = match kind {
                 WidgetKind::Resource => (SettingsTab::WidgetResource, IconKind::Cpu),
@@ -4419,7 +4457,26 @@ impl SettingsWindow {
                 WidgetKind::Prayer => (SettingsTab::WidgetPrayer, IconKind::Sun),
             };
             let lifted = self.sidebar.floating == Some(kind) && self.sidebar.lift > 0.0;
-            let nr = Rect { x: RAIL_ITEM_X, y: self.sidebar.y[kind.index()], w: RAIL_ITEM_W, h: sidebar::ROW_H };
+            let row_y = if kind.is_relay_section() {
+                self.sidebar.y[kind.index()]
+            } else {
+                self.sidebar.y[kind.index()] - list_scroll
+            };
+            if !kind.is_relay_section() && (row_y + sidebar::ROW_H <= list_top - 2.0 || row_y >= list_bottom + 2.0) {
+                continue;
+            }
+            let nr = Rect { x: RAIL_ITEM_X, y: row_y, w: RAIL_ITEM_W, h: sidebar::ROW_H };
+            // The relay rows sit above the scrolling list, so only the widget
+            // rows are clipped to its band.
+            let clipped = !kind.is_relay_section();
+            if clipped {
+                unsafe {
+                    self.dc.PushAxisAlignedClip(
+                        &Rect { x: RAIL_INSET, y: list_top - 2.0, w: RAIL_W, h: list_bottom - list_top + 4.0 }.d2d(),
+                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    );
+                }
+            }
             let active = self.active_tab == tab;
             let hovered = self.hovered == Some(ControlId::Nav(tab))
                 || self.hovered == Some(ControlId::SidebarGrip(kind));
@@ -4438,6 +4495,31 @@ impl SettingsWindow {
             }
             self.zones.push(HitZone { id: ControlId::SidebarGrip(kind),
                 rect: Rect { x: nr.x + nr.w - 26.0, y: nr.y, w: 26.0, h: nr.h } });
+            if clipped {
+                unsafe {
+                    self.dc.PopAxisAlignedClip();
+                }
+            }
+        }
+        // Rows scrolled out of the list must not be clickable either.
+        for z in &mut self.zones[zone_mark..] {
+            z.rect = clip_rect_y(z.rect, list_top, list_bottom).unwrap_or_default();
+        }
+        // A slim thumb when the rows do not all fit.
+        if self.sidebar.max_scroll > 0.5 {
+            let view_h = list_bottom - list_top;
+            let content_h = view_h + self.sidebar.max_scroll;
+            let thumb_h = (view_h * view_h / content_h).max(20.0).min(view_h);
+            let travel = (view_h - thumb_h).max(0.0);
+            let thumb_y = list_top + travel * self.sidebar.scroll_fraction();
+            let (track, thumb) = if theme.dark {
+                (rgba(1.0, 1.0, 1.0, 0.055), rgba(1.0, 1.0, 1.0, 0.26))
+            } else {
+                (rgba(0.0, 0.0, 0.0, 0.05), rgba(0.0, 0.0, 0.0, 0.24))
+            };
+            let bar_x = RAIL_INSET + RAIL_W - 7.5;
+            fill_rr(&self.dc, Rect { x: bar_x, y: list_top, w: 3.0, h: view_h }, 1.5, track);
+            fill_rr(&self.dc, Rect { x: bar_x, y: thumb_y, w: 3.0, h: thumb_h }, 1.5, thumb);
         }
     }
 
@@ -9597,6 +9679,77 @@ impl SettingsWindow {
         }
 
         let mut y = card1.y + card1.h + 12.0;
+
+        // --- today's times: a change of city or method shows here at once
+        let today = crate::prayer::snapshot_now(
+            &cfg.prayer_city,
+            cfg.prayer_lat,
+            cfg.prayer_lon,
+            cfg.prayer_method,
+            cfg.prayer_asr_hanafi,
+            cfg.prayer_names_english,
+            cfg.use_24h_time,
+        );
+        let prev = Rect { x: cx, y, w: cw, h: 84.0 };
+        draw_card(&self.dc, prev, theme);
+        draw_text_s(
+            &self.dc,
+            "今日时间",
+            &self.fmt_row_title,
+            Rect { x: cx + 14.0, y: prev.y + 10.0, w: 160.0, h: 16.0 },
+            theme.text_primary,
+        );
+        if today.valid {
+            let rem = crate::prayer::format_remaining(today.seconds_to_next);
+            let next_txt = if crate::i18n::is_english() {
+                format!("Next {} {} · in {}", today.compact_name, today.compact_time, rem)
+            } else {
+                format!("下一番 {} {} · 还有 {}", today.compact_name, today.compact_time, rem)
+            };
+            draw_text_s(
+                &self.dc,
+                &next_txt,
+                &self.fmt_row_sub,
+                Rect { x: cx + cw - 14.0 - 320.0, y: prev.y + 11.0, w: 320.0, h: 15.0 },
+                theme.text_secondary,
+            );
+            let col_w = (cw - 28.0) / crate::prayer::PRAYER_ROWS as f32;
+            let row_y = prev.y + 32.0;
+            for row in 0..crate::prayer::PRAYER_ROWS {
+                let cx0 = cx + 14.0 + col_w * row as f32;
+                let is_next = row == today.next_row;
+                if is_next {
+                    fill_rr(
+                        &self.dc,
+                        Rect { x: cx0 + 4.0, y: row_y - 3.0, w: col_w - 8.0, h: 44.0 },
+                        8.0,
+                        theme.active_bg,
+                    );
+                }
+                let name = crate::prayer::row_name(row, cfg.prayer_names_english);
+                let (name_col, time_col) = if is_next {
+                    (theme.text_primary, theme.text_primary)
+                } else {
+                    (theme.text_muted, theme.text_secondary)
+                };
+                draw_text_s(
+                    &self.dc,
+                    name,
+                    &self.fmt_tag,
+                    Rect { x: cx0, y: row_y, w: col_w, h: 16.0 },
+                    name_col,
+                );
+                draw_text_s(
+                    &self.dc,
+                    &today.labels[row],
+                    &self.fmt_btn,
+                    Rect { x: cx0, y: row_y + 16.0, w: col_w, h: 22.0 },
+                    time_col,
+                );
+            }
+        }
+        y += prev.h + 12.0;
+
         let dd_clip = Some((clip_top, clip_bottom));
 
         // --- city, method, Asr shadow
@@ -11599,6 +11752,25 @@ impl SettingsWindow {
 }
 
 #[inline]
+/// The sidebar widget row a settings tab belongs to, if any.
+fn widget_kind_for_tab(tab: SettingsTab) -> Option<WidgetKind> {
+    Some(match tab {
+        SettingsTab::WidgetResource => WidgetKind::Resource,
+        SettingsTab::WidgetNetwork => WidgetKind::Network,
+        SettingsTab::WidgetWeather => WidgetKind::Weather,
+        SettingsTab::WidgetClipboard => WidgetKind::Clipboard,
+        SettingsTab::WidgetBattery => WidgetKind::Battery,
+        SettingsTab::WidgetCalendar => WidgetKind::Calendar,
+        SettingsTab::WidgetClock => WidgetKind::Clock,
+        SettingsTab::WidgetAiQuota => WidgetKind::AiQuota,
+        SettingsTab::WidgetFileRelay => WidgetKind::FileRelay,
+        SettingsTab::WidgetDisk => WidgetKind::Disk,
+        SettingsTab::WidgetSearch => WidgetKind::Search,
+        SettingsTab::WidgetPrayer => WidgetKind::Prayer,
+        _ => return None,
+    })
+}
+
 fn clip_rect_y(r: Rect, clip_top: f32, clip_bottom: f32) -> Option<Rect> {
     let top = r.y.max(clip_top);
     let bottom = (r.y + r.h).min(clip_bottom);

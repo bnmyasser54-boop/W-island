@@ -4609,6 +4609,7 @@ impl WidgetRenderer {
                 if p >= 0.999 {
                     self.draw_direct_text(dc, cur, &self.fmt_single_lead, base, brush, fg);
                 } else {
+                    let e = p * p * (3.0 - 2.0 * p);
                     let clip = D2D_RECT_F {
                         left: slot.x,
                         top: slot.y + 1.0,
@@ -4619,12 +4620,12 @@ impl WidgetRenderer {
                         dc.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                     }
                     let mut a = fg;
-                    a.a = alpha * (1.0 - p);
-                    let out_rect = Rect { y: base.y - 9.0 * p, ..base };
+                    a.a = alpha * (1.0 - e);
+                    let out_rect = Rect { y: base.y - 11.0 * e, ..base };
                     self.draw_direct_text(dc, cur, &self.fmt_single_lead, out_rect, brush, a);
                     let mut b = fg;
-                    b.a = alpha * p;
-                    let in_rect = Rect { y: base.y + 9.0 * (1.0 - p), ..base };
+                    b.a = alpha * e;
+                    let in_rect = Rect { y: base.y + 11.0 * (1.0 - e), ..base };
                     self.draw_direct_text(dc, other, &self.fmt_single_lead, in_rect, brush, b);
                     unsafe {
                         dc.PopAxisAlignedClip();
@@ -4703,6 +4704,18 @@ impl WidgetRenderer {
             return;
         }
 
+        // The countdown keeps ticking between the minute ticks: the snapshot
+        // holds the second it was taken, so add the time since then.
+        let elapsed = current_unix_secs()
+            .saturating_sub(prayer.captured_unix as i64)
+            .clamp(0, 24 * 3600) as u32;
+        let secs = prayer.seconds_to_next.saturating_sub(elapsed);
+        let now_min = prayer.now_minutes + elapsed as f32 / 60.0;
+        let now_day = now_min.rem_euclid(1440.0);
+
+        // The sky: stars after dark, and the sun's arc across the day.
+        self.draw_prayer_sky(dc, brush, prayer, pill, pad_x, inner_w, ink, alpha, anim_time, now_day);
+
         // Header: title on the left, the city on the right.
         self.draw_direct_text(
             dc,
@@ -4745,7 +4758,6 @@ impl WidgetRenderer {
             brush,
             ink,
         );
-        let secs = prayer.seconds_to_next;
         let cd = if secs >= 3600 {
             format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
         } else {
@@ -4797,11 +4809,14 @@ impl WidgetRenderer {
                     );
                 }
             }
-            let past = prayer.times[row] <= prayer.now_minutes && !is_next;
+            let past = prayer.times[row] <= now_day && !is_next;
+            // Sunrise is not a prayer: it always reads a shade quieter.
+            let quiet = row == crate::prayer::ROW_SUNRISE;
             let col = if is_next {
                 ink
-            } else if past {
-                ink_dim
+            } else if past || quiet {
+                let f = if quiet { 0.55 } else { 0.62 };
+                rgba(ink_dim.r, ink_dim.g, ink_dim.b, ink_dim.a * f)
             } else {
                 ink_dim
             };
@@ -4833,7 +4848,7 @@ impl WidgetRenderer {
             prayer.times[prayer.next_row]
         };
         let frac = if nxt > cur {
-            ((prayer.now_minutes - cur) / (nxt - cur)).clamp(0.0, 1.0)
+            ((now_min - cur) / (nxt - cur)).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -4851,6 +4866,130 @@ impl WidgetRenderer {
             is_dark,
             alpha,
         );
+    }
+
+    /// The prayer card's sky: stars while it is dark, and a thin arc that
+    /// carries the sun from sunrise to sunset with a tick for each prayer and
+    /// a glowing dot where the sun (or the moon) is right now.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_prayer_sky(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        brush: &ID2D1SolidColorBrush,
+        prayer: &crate::prayer::PrayerSnapshot,
+        pill: Rect,
+        pad_x: f32,
+        inner_w: f32,
+        ink: D2D1_COLOR_F,
+        alpha: f32,
+        anim_time: f32,
+        now_min: f32,
+    ) {
+        let sunrise = prayer.times[crate::prayer::ROW_SUNRISE];
+        let maghrib = prayer.times[4];
+        let day_len = (maghrib - sunrise).max(1.0);
+        let left = pill.x + pad_x;
+        let horizon_y = pill.y + pill.h - 44.0;
+        let amp = 26.0;
+        let x_of = |t: f32| left + (t.clamp(0.0, 1440.0) / 1440.0) * inner_w;
+        let night = now_min < sunrise || now_min > maghrib;
+
+        unsafe {
+            // Stars while the sky is dark; each twinkles on its own beat.
+            if night {
+                for i in 0..16u32 {
+                    let h1 = i.wrapping_mul(2654435761) >> 9;
+                    let h2 = i.wrapping_mul(2246822519) >> 9;
+                    let sx = left + ((h1 % 1000) as f32 / 1000.0) * inner_w;
+                    let sy = pill.y + 30.0 + ((h2 % 1000) as f32 / 1000.0) * 56.0;
+                    let twinkle = 0.5 + 0.5
+                        * (anim_time * (0.7 + i as f32 * 0.11) + i as f32 * 1.9).sin();
+                    let a = (0.08 + 0.20 * twinkle) * alpha;
+                    brush.SetColor(&rgba(ink.r, ink.g, ink.b, a));
+                    let rad = 0.7 + 0.4 * ((h1 % 3) as f32 / 2.0);
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: sx, y: sy },
+                            radiusX: rad,
+                            radiusY: rad,
+                        },
+                        brush,
+                    );
+                }
+            }
+
+            // The day's horizon, then the sun's arc above it.
+            brush.SetColor(&rgba(ink.r, ink.g, ink.b, 0.15 * alpha));
+            dc.DrawLine(
+                D2D_POINT_2F { x: left, y: horizon_y },
+                D2D_POINT_2F { x: left + inner_w, y: horizon_y },
+                brush,
+                1.0,
+                self.round_stroke.as_ref(),
+            );
+            const STEPS: usize = 40;
+            let mut prev: Option<D2D_POINT_2F> = None;
+            for i in 0..=STEPS {
+                let u = i as f32 / STEPS as f32;
+                let t = sunrise + day_len * u;
+                let p = D2D_POINT_2F {
+                    x: x_of(t),
+                    y: horizon_y - amp * (std::f32::consts::PI * u).sin(),
+                };
+                if let Some(q) = prev {
+                    let mid_u = (i as f32 - 0.5) / STEPS as f32;
+                    let passed = sunrise + day_len * mid_u <= now_min;
+                    let a = if passed { 0.46 } else { 0.22 } * alpha;
+                    brush.SetColor(&rgba(ink.r, ink.g, ink.b, a));
+                    dc.DrawLine(q, p, brush, 1.3, self.round_stroke.as_ref());
+                }
+                prev = Some(p);
+            }
+
+            // A tick for each prayer along the day; the next one stands out.
+            for row in 0..crate::prayer::PRAYER_ROWS {
+                let x = x_of(prayer.times[row]);
+                let is_next = row == prayer.next_row;
+                let a = if is_next { 0.78 } else { 0.30 } * alpha;
+                brush.SetColor(&rgba(ink.r, ink.g, ink.b, a));
+                let half = if is_next { 4.0 } else { 2.5 };
+                dc.DrawLine(
+                    D2D_POINT_2F { x, y: horizon_y - half },
+                    D2D_POINT_2F { x, y: horizon_y + half },
+                    brush,
+                    if is_next { 1.6 } else { 1.1 },
+                    self.round_stroke.as_ref(),
+                );
+            }
+
+            // The sun on its arc by day; the moon on the night line after dark.
+            let (dot_x, dot_y, is_sun) = if now_min >= sunrise && now_min <= maghrib {
+                let u = (now_min - sunrise) / day_len;
+                (
+                    x_of(now_min),
+                    horizon_y - amp * (std::f32::consts::PI * u).sin(),
+                    true,
+                )
+            } else {
+                (x_of(now_min), horizon_y - 6.0, false)
+            };
+            let (dr, dg, db) = if is_sun {
+                (1.0, 0.88, 0.58)
+            } else {
+                (0.86, 0.91, 1.0)
+            };
+            for (rad, a) in [(11.0f32, 0.10f32), (6.5, 0.20), (3.4, 0.92)] {
+                brush.SetColor(&rgba(dr, dg, db, a * alpha));
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: dot_x, y: dot_y },
+                        radiusX: rad,
+                        radiusY: rad,
+                    },
+                    brush,
+                );
+            }
+        }
     }
 
     fn draw_expanded_file_relay(
@@ -12330,6 +12469,13 @@ fn prayer_strip_texts(
         format!("{} بعد {}", name, rem)
     };
     (time_text, rem_text, rem_after)
+}
+
+/// Whether the strip's alternate display is mid-transition right now, so the
+/// island keeps drawing while the text slides over.
+pub fn prayer_alt_transitioning() -> bool {
+    let (_, p) = prayer_alt_state(unix_millis());
+    p < 0.999
 }
 
 /// Alternate mode: which text is on (false = the time), and the transition
