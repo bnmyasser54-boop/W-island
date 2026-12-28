@@ -2164,8 +2164,86 @@ unsafe fn restore_and_find_tab(
     tab_hit
 }
 
+/// Brings a desktop player's window (Spotify, Aeri, Apple Music, …) to the
+/// front, like Wolf-v's program button: matched by its exe or name, and the
+/// window holding the playing track's title wins.
+fn activate_desktop_media_window(aumid: &str, app_name: &str, title: &str) -> bool {
+    struct Find {
+        own_pid: u32,
+        aumid_lower: String,
+        app_lower: String,
+        title_lower: String,
+        best: Option<(HWND, i32)>,
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut Find);
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == ctx.own_pid {
+            return BOOL(1);
+        }
+        let wtitle = window_title_string(hwnd).to_lowercase();
+        if wtitle.is_empty() {
+            return BOOL(1);
+        }
+        let exe = query_pid_exe(pid)
+            .map(|p| {
+                p.rsplit(['\\', '/'])
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+            })
+            .unwrap_or_default();
+        let exe_stem = exe.trim_end_matches(".exe");
+        let mut score = 0i32;
+        if !exe_stem.is_empty()
+            && exe != "applicationframehost.exe"
+            && (ctx.aumid_lower.contains(exe_stem)
+                || (!ctx.app_lower.is_empty() && ctx.app_lower == exe_stem))
+        {
+            score += 150;
+        }
+        if ctx.title_lower.chars().count() >= 3 && wtitle.contains(&ctx.title_lower) {
+            score += 100;
+        }
+        if ctx.app_lower.chars().count() >= 3 && wtitle.contains(&ctx.app_lower) {
+            score += 65;
+        }
+        if score >= 65 && ctx.best.as_ref().is_none_or(|b| score > b.1) {
+            ctx.best = Some((hwnd, score));
+        }
+        BOOL(1)
+    }
+    let mut ctx = Find {
+        own_pid: std::process::id(),
+        aumid_lower: aumid.trim().to_lowercase(),
+        app_lower: app_name.trim().to_lowercase(),
+        title_lower: title.trim().to_lowercase(),
+        best: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM((&mut ctx as *mut Find) as isize));
+    }
+    if let Some((hwnd, _)) = ctx.best {
+        unsafe { bring_window_to_foreground(hwnd) };
+        return true;
+    }
+    false
+}
+
 pub fn activate_media_source(aumid: &str, source_app: &str, title: &str, artist: &str) {
     let Some(exe_name) = resolve_browser_exe(aumid, source_app) else {
+        // Not a browser: bring the player's own window to the front first.
+        if activate_desktop_media_window(aumid, source_app, title) {
+            logger::info(
+                "UI",
+                &format!("Focused desktop media window for '{}'", source_app),
+            );
+            return;
+        }
         activate_aumid(aumid, "", "", source_app);
         return;
     };

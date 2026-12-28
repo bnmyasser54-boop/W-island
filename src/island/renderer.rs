@@ -493,7 +493,6 @@ pub enum HitTarget {
     BtnPlayPause,
     BtnNext,
     BtnAudioOutput,
-    BtnLike,
     BtnSettings,
     ProgressBar,
     PrevSession,
@@ -1229,7 +1228,6 @@ pub struct IslandRenderer {
     word_karaoke_style: crate::config::WordKaraokeStyle,
     lyric_hint_dot: Option<[f32; 3]>,
     lyric_source_panel: Option<LyricSourcePanel>,
-    like_active: bool,
 
     pub layout: IslandLayout,
 }
@@ -1484,7 +1482,6 @@ impl IslandRenderer {
             word_karaoke_style: crate::config::WordKaraokeStyle::Classic,
             lyric_hint_dot: None,
             lyric_source_panel: None,
-            like_active: false,
             layout: IslandLayout::default(),
         })
     }
@@ -1499,10 +1496,6 @@ impl IslandRenderer {
         self.lyric_source_panel = panel;
     }
 
-    /// Whether the playing track is marked liked (the heart button).
-    pub fn set_like_active(&mut self, on: bool) {
-        self.like_active = on;
-    }
 
     pub fn set_canvas_dpi(&mut self, dpi: f32) {
         self.dpi = dpi;
@@ -3031,7 +3024,6 @@ impl IslandRenderer {
                 (layout.btn_prev, HitTarget::BtnPrev),
                 (layout.btn_next, HitTarget::BtnNext),
                 (layout.btn_audio_output, HitTarget::BtnAudioOutput),
-                (layout.btn_like, HitTarget::BtnLike),
                 (layout.progress_hit, HitTarget::ProgressBar),
                 (layout.btn_page_prev, HitTarget::PrevSession),
                 (layout.btn_page_next, HitTarget::NextSession),
@@ -6824,34 +6816,17 @@ impl IslandRenderer {
                 op,
             );
         }
+        // The heart on the left is a shape for now (its action is off).
         if !side_mode && self.layout.btn_like.w > 1.0 {
             let r = shift(self.layout.btn_like);
-            let hovered = hover == HitTarget::BtnLike;
-            let is_pressed = pressed == HitTarget::BtnLike;
-            let scale = if is_pressed {
-                0.91
-            } else if hovered {
-                1.06
-            } else {
-                1.0
-            };
-            let op = if hovered { 0.95 } else { 0.72 } * alpha;
-            let accent_hex = (((self.accent_rgb[0].clamp(0.0, 1.0)) * 255.0) as u32) << 16
-                | (((self.accent_rgb[1].clamp(0.0, 1.0)) * 255.0) as u32) << 8
-                | ((self.accent_rgb[2].clamp(0.0, 1.0)) * 255.0) as u32;
-            let (icon, color) = if self.like_active {
-                (IconKind::HeartFilled, accent_hex)
-            } else {
-                (IconKind::Heart, if is_dark { 0xF4F4F5 } else { 0x18181B })
-            };
             self.svg.draw(
                 dc,
-                icon,
+                IconKind::Heart,
                 r.x + r.w * 0.5,
                 r.y + r.h * 0.5,
-                19.5 * scale,
-                color,
-                op,
+                19.5,
+                if is_dark { 0xF4F4F5 } else { 0x18181B },
+                0.66 * alpha,
             );
         }
     }
