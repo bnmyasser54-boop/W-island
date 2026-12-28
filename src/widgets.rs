@@ -3262,7 +3262,6 @@ impl WidgetRenderer {
             };
             let mut key = font_gen.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ fnv_str(&label);
             key = key.wrapping_mul(0x100000001B3) ^ fnv_str(&label2);
-            key = key.wrapping_mul(0x100000001B3) ^ (cfg.prayer_show_icon as u64);
             let idx = WidgetKind::Prayer.index();
             if self.compact_w_cache[idx].0 == key {
                 out[idx] = self.compact_w_cache[idx].1;
@@ -3273,8 +3272,7 @@ impl WidgetRenderer {
                 } else {
                     self.measure_text_width(&label2, &self.fmt_single_lead, 220.0).ceil()
                 };
-                let lead = if cfg.prayer_show_icon { 16.0 } else { 2.0 };
-                let w = (tw.max(tw2) + lead + 6.0).clamp(44.0, 220.0);
+                let w = (tw.max(tw2) + 2.0 + 6.0).clamp(44.0, 220.0);
                 self.compact_w_cache[idx] = (key, w);
                 out[idx] = w;
             }
@@ -4562,27 +4560,7 @@ impl WidgetRenderer {
     ) {
         let cy = slot.y + slot.h * 0.5;
         let fg = primary_text_color(is_dark, alpha);
-        if cfg.prayer_show_icon {
-            let (top, bot) = Self::prayer_palette(prayer.current_row, is_dark);
-            let dot = rgba(
-                (top[0] + bot[0]) * 0.5,
-                (top[1] + bot[1]) * 0.5,
-                (top[2] + bot[2]) * 0.5,
-                0.95 * alpha,
-            );
-            unsafe {
-                brush.SetColor(&dot);
-                dc.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: slot.x + 8.5, y: cy },
-                        radiusX: 3.2,
-                        radiusY: 3.2,
-                    },
-                    brush,
-                );
-            }
-        }
-        let text_x = slot.x + if cfg.prayer_show_icon { 16.0 } else { 2.0 };
+        let text_x = slot.x + 2.0;
         let text_w = (slot.x + slot.w - text_x - 2.0).max(16.0);
         let base = Rect {
             x: text_x,
@@ -4597,17 +4575,17 @@ impl WidgetRenderer {
         let (time_text, rem_text, rem_after) = prayer_strip_texts(cfg, prayer);
         match cfg.prayer_display_mode {
             crate::prayer::PrayerDisplayMode::Time => {
-                self.draw_direct_text(dc, &time_text, &self.fmt_single_lead, base, brush, fg);
+                self.draw_prayer_strip_text(dc, brush, cfg, &time_text, base, fg);
             }
             crate::prayer::PrayerDisplayMode::Remaining => {
-                self.draw_direct_text(dc, &rem_text, &self.fmt_single_lead, base, brush, fg);
+                self.draw_prayer_strip_text(dc, brush, cfg, &rem_text, base, fg);
             }
             crate::prayer::PrayerDisplayMode::Alternate => {
                 let (show_b, p) = prayer_alt_state(unix_millis());
                 let cur = if show_b { &rem_after } else { &time_text };
                 let other = if show_b { &time_text } else { &rem_after };
                 if p >= 0.999 {
-                    self.draw_direct_text(dc, cur, &self.fmt_single_lead, base, brush, fg);
+                    self.draw_prayer_strip_text(dc, brush, cfg, cur, base, fg);
                 } else {
                     let e = p * p * (3.0 - 2.0 * p);
                     let clip = D2D_RECT_F {
@@ -4621,18 +4599,118 @@ impl WidgetRenderer {
                     }
                     let mut a = fg;
                     a.a = alpha * (1.0 - e);
-                    let out_rect = Rect { y: base.y - 11.0 * e, ..base };
-                    self.draw_direct_text(dc, cur, &self.fmt_single_lead, out_rect, brush, a);
+                    let out_rect = Rect { y: base.y - 18.0 * e, ..base };
+                    self.draw_prayer_strip_text(dc, brush, cfg, cur, out_rect, a);
                     let mut b = fg;
                     b.a = alpha * e;
-                    let in_rect = Rect { y: base.y + 11.0 * (1.0 - e), ..base };
-                    self.draw_direct_text(dc, other, &self.fmt_single_lead, in_rect, brush, b);
+                    let in_rect = Rect { y: base.y + 18.0 * (1.0 - e), ..base };
+                    self.draw_prayer_strip_text(dc, brush, cfg, other, in_rect, b);
                     unsafe {
                         dc.PopAxisAlignedClip();
                     }
                 }
             }
         }
+    }
+
+    /// The strip's text: the prayer's name in a softer tone and its time (or
+    /// the time left) in the primary one. Arabic names are laid out right to
+    /// left, so "الفجر بعد 2:30" reads the way it should.
+    fn draw_prayer_strip_text(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        brush: &ID2D1SolidColorBrush,
+        cfg: &AppConfig,
+        text: &str,
+        base: Rect,
+        fg: D2D1_COLOR_F,
+    ) {
+        let rtl = !cfg.prayer_names_english;
+        let (name, rest) = match text.find(' ') {
+            Some(i) => (&text[..i], text[i + 1..].trim_start()),
+            None => (text, ""),
+        };
+        if rest.is_empty() {
+            self.draw_strip_run(dc, text, &self.fmt_single_lead, base, brush, fg, rtl);
+            return;
+        }
+        let name_w = self.measure_text_width(name, &self.fmt_single_lead, 240.0).ceil();
+        let rest_w = self.measure_text_width(rest, &self.fmt_single_lead, 240.0).ceil();
+        let gap = 4.0;
+        let (name_x, rest_x) = if rtl {
+            // Right to left: the name starts at the right edge, the rest to its left.
+            let nx = base.x + base.w - name_w;
+            (nx, nx - gap - rest_w)
+        } else {
+            (base.x, base.x + name_w + gap)
+        };
+        let name_col = D2D1_COLOR_F {
+            a: fg.a * 0.62,
+            ..fg
+        };
+        self.draw_strip_run(
+            dc,
+            name,
+            &self.fmt_single_lead,
+            Rect { x: name_x, y: base.y, w: name_w + 2.0, h: base.h },
+            brush,
+            name_col,
+            rtl,
+        );
+        self.draw_strip_run(
+            dc,
+            rest,
+            &self.fmt_single_lead,
+            Rect { x: rest_x, y: base.y, w: rest_w + 2.0, h: base.h },
+            brush,
+            fg,
+            rtl,
+        );
+    }
+
+    /// Draws one run of the strip, right to left when it is Arabic.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_strip_run(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+        rect: Rect,
+        brush: &ID2D1SolidColorBrush,
+        color: D2D1_COLOR_F,
+        rtl: bool,
+    ) {
+        if !rtl || text.is_empty() {
+            self.draw_direct_text(dc, text, fmt, rect, brush, color);
+            return;
+        }
+        crate::gfx::with_utf16(text, |wide| unsafe {
+            let mut drawn = false;
+            if let Ok(layout) =
+                self.dwrite_factory
+                    .CreateTextLayout(wide, fmt, rect.w.max(8.0), rect.h.max(8.0))
+            {
+                if layout
+                    .SetReadingDirection(
+                        windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+                    )
+                    .is_ok()
+                {
+                    brush.SetColor(&color);
+                    windows::Win32::Graphics::Direct2D::ID2D1RenderTarget::DrawTextLayout(
+                        dc,
+                        D2D_POINT_2F { x: rect.x, y: rect.y },
+                        &layout,
+                        brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    );
+                    drawn = true;
+                }
+            }
+            if !drawn {
+                self.draw_direct_text(dc, text, fmt, rect, brush, color);
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4896,7 +4974,6 @@ impl WidgetRenderer {
 
         unsafe {
             // Stars while the sky is dark; each twinkles on its own beat.
-            // (Only on the dark card: on the pale one they would read as dust.)
             if night && ink.r > 0.5 {
                 for i in 0..16u32 {
                     let h1 = i.wrapping_mul(2654435761) >> 9;
@@ -12464,7 +12541,9 @@ fn prayer_strip_texts(
     let time_text = format!("{} {}", name, prayer.compact_time);
     let rem = crate::prayer::format_remaining(prayer.seconds_to_next);
     let rem_text = format!("{} {}", name, rem);
-    let rem_after = if crate::i18n::is_english() {
+    // "بعد" is Arabic, so it goes with the Arabic names: an English app that
+    // shows "الفجر" must still read "الفجر بعد 2:30".
+    let rem_after = if cfg.prayer_names_english {
         format!("{} in {}", name, rem)
     } else {
         format!("{} بعد {}", name, rem)
@@ -12587,7 +12666,6 @@ fn compute_widget_cache_key(
     }
     if cfg.prayer_widget_enabled {
         mix(&mut h, cfg.prayer_display_mode as u64);
-        mix(&mut h, cfg.prayer_show_icon as u64);
         mix(&mut h, fnv_str(&snap.prayer.compact_name));
         mix(&mut h, fnv_str(&snap.prayer.compact_time));
         mix(&mut h, snap.prayer.seconds_to_next as u64);

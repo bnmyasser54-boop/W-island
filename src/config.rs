@@ -554,8 +554,6 @@ pub struct AppConfig {
     pub prayer_alert_style: crate::prayer::PrayerAlertStyle,
     /// What the compact strip shows: the time, the time left, or both in turn.
     pub prayer_display_mode: crate::prayer::PrayerDisplayMode,
-    /// Show the little colour dot before the prayer text.
-    pub prayer_show_icon: bool,
     /// true = fixed-width search bar; false (default) = minimal pill that
     /// grows with the typed text.
     #[serde(default)]
@@ -815,7 +813,6 @@ impl Default for AppConfig {
             prayer_volume_percent: 60,
             prayer_alert_style: crate::prayer::PrayerAlertStyle::Classic,
             prayer_display_mode: crate::prayer::PrayerDisplayMode::Time,
-            prayer_show_icon: false,
             search_fixed_mode: false,
             search_show_strip_icon: true,
             search_open_hint: true,

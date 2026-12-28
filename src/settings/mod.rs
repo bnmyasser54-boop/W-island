@@ -1321,7 +1321,6 @@ pub enum ResetField {
     PrayerVolume,
     PrayerAlertStyle,
     PrayerDisplayMode,
-    PrayerShowIcon,
 }
 
 impl ResetField {
@@ -1438,7 +1437,6 @@ impl ResetField {
             Self::PrayerVolume => cfg.prayer_volume_percent != def.prayer_volume_percent,
             Self::PrayerAlertStyle => cfg.prayer_alert_style != def.prayer_alert_style,
             Self::PrayerDisplayMode => cfg.prayer_display_mode != def.prayer_display_mode,
-            Self::PrayerShowIcon => cfg.prayer_show_icon != def.prayer_show_icon,
             Self::ExpandTrigger => {
                 cfg.expand_trigger != def.expand_trigger || cfg.expand_delay_ms != def.expand_delay_ms
             }
@@ -1695,7 +1693,6 @@ impl ResetField {
             Self::PrayerVolume => cfg.prayer_volume_percent = def.prayer_volume_percent,
             Self::PrayerAlertStyle => cfg.prayer_alert_style = def.prayer_alert_style,
             Self::PrayerDisplayMode => cfg.prayer_display_mode = def.prayer_display_mode,
-            Self::PrayerShowIcon => cfg.prayer_show_icon = def.prayer_show_icon,
             Self::ExpandTrigger => {
                 cfg.expand_trigger = def.expand_trigger;
                 cfg.expand_delay_ms = def.expand_delay_ms;
@@ -1955,7 +1952,6 @@ pub enum ControlId {
     TogglePrayerNamesEnglish,
     TogglePrayerNotify,
     TogglePrayerSound,
-    TogglePrayerShowIcon,
     TogglePrayerReminder(usize),
     BtnPrayerTest,
     SearchSiteDelete(usize),
@@ -2653,9 +2649,11 @@ impl SettingsWindow {
                     if self.sidebar.scroll_by(step) {
                         self.sidebar_tick = Instant::now();
                         self.sidebar_animating = true;
-                        self.last_activity_at = Instant::now();
-                        return true;
                     }
+                    // The wheel over the list belongs to the list, even at its
+                    // ends: it must not spill over into the page behind it.
+                    self.last_activity_at = Instant::now();
+                    return true;
                 }
             }
         }
@@ -3823,10 +3821,6 @@ impl SettingsWindow {
                         false,
                     );
                 }
-                SettingsAction::ConfigChanged
-            }
-            ControlId::TogglePrayerShowIcon => {
-                cfg.prayer_show_icon = !cfg.prayer_show_icon;
                 SettingsAction::ConfigChanged
             }
             ControlId::TogglePrayerReminder(i) => {
@@ -9807,7 +9801,7 @@ impl SettingsWindow {
         y += g1.h + 12.0;
 
         // --- names language, display mode, icon
-        let g2 = Rect { x: cx, y, w: cw, h: row_h * 3.0 };
+        let g2 = Rect { x: cx, y, w: cw, h: row_h * 2.0 };
         draw_card(&self.dc, g2, theme);
         let r3 = Rect { x: cx, y: g2.y, w: cw, h: row_h };
         draw_setting_row_header(
@@ -9847,29 +9841,6 @@ impl SettingsWindow {
             theme,
         );
 
-        let r5 = Rect { x: cx, y: g2.y + row_h * 2.0, w: cw, h: row_h };
-        draw_setting_row_header(
-            &self.dc,
-            &mut self.svg,
-            r5,
-            IconKind::Style,
-            "显示图标",
-            "在文字前显示一个代表当前礼拜的颜色圆点",
-            theme,
-            &self.fmt_row_title,
-            &self.fmt_row_sub,
-            88.0,
-        );
-        let tg5 = Rect { x: r5.x + r5.w - 78.0, y: r5.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
-        clip_zone(&mut self.zones, ControlId::TogglePrayerShowIcon, tg5);
-        draw_toggle(
-            &self.dc,
-            tg5,
-            cfg.prayer_show_icon,
-            self.hovered == Some(ControlId::TogglePrayerShowIcon),
-            theme,
-        );
-        self.push_reset_btn_clipped(r5, ResetField::PrayerShowIcon, cfg, theme, clip_top);
         y += g2.h + 12.0;
 
         // --- reminders
@@ -10060,7 +10031,8 @@ impl SettingsWindow {
         unsafe {
             self.dc.PopAxisAlignedClip();
         }
-        self.max_scroll_y = (y - (SETTINGS_H_DIP - 20.0)).max(0.0);
+        // `y` is in screen space, so add back the scroll to get the content end.
+        self.max_scroll_y = (y + self.scroll_y - (SETTINGS_H_DIP - 20.0)).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
     }
 
