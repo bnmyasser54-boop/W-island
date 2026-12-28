@@ -35,8 +35,15 @@ jobs:
           cargo build --release --locked 2>&1 | Tee-Object -FilePath build.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            Get-Content build.log | Where-Object { $_ -match 'error(\[|:)' } | Select-Object -First 60 | ForEach-Object {
-              Write-Host "::error::$_"
+            $lines = Get-Content build.log
+            $shown = 0
+            for ($i = 0; $i -lt $lines.Count -and $shown -lt 25; $i++) {
+              if ($lines[$i] -match 'error(\[|:)' -and $lines[$i] -notmatch 'could not compile') {
+                $end = [Math]::Min($i + 2, $lines.Count - 1)
+                $ctx = ($lines[$i..$end] -join ' @@ ')
+                Write-Host "::error::$ctx"
+                $shown++
+              }
             }
             exit $code
           }

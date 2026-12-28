@@ -1600,7 +1600,7 @@ impl IslandRenderer {
                         }
                         if let Some(geo) = self.search_icon_clip_geo.clone() {
                             let mut params = rounded_clip(icon_rect, &geo, 1.0);
-                            let size = bmp.GetSize();
+                            let size = unsafe { bmp.GetSize() };
                             let source = square_crop(size.width, size.height);
                             unsafe {
                                 dc.PushLayer(&params, None);
@@ -1614,7 +1614,7 @@ impl IslandRenderer {
                                 );
                                 dc.PopLayer();
                             }
-                            std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+                            unsafe { std::mem::ManuallyDrop::drop(&mut params.geometricMask) };
                             drew_favicon = true;
                         }
                     }
@@ -1653,10 +1653,10 @@ impl IslandRenderer {
             &display
         };
         let col = if display.trim().is_empty() { muted_col } else { text_col };
-        draw_text_no_snap(dc, shown, &self.fmt_search, text_rect.d2d(), {
+        unsafe {
             self.solid_brush.SetColor(&col);
-            &self.solid_brush
-        });
+        }
+        draw_text_no_snap(dc, shown, &self.fmt_search, text_rect.d2d(), &self.solid_brush);
 
         // --- Caret ---
         if frame.caret_visible && !display.is_empty() {
