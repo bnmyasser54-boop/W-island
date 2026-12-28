@@ -5251,6 +5251,7 @@ impl IslandWindow {
                 })
             })
             .flatten();
+        let source_panel = self.lyric_source_panel_view();
         {
             let (swap_chain, weather_vfx) = (&self.swap_chain, &mut self.weather_vfx);
             let mut bg_fn = |bg_pill: Rect| -> bool {
@@ -5263,7 +5264,6 @@ impl IslandWindow {
 
             self.renderer
                 .set_lyric_hint_dot(self.audio_output_hint.as_ref().and_then(|h| h.dot));
-            let source_panel = self.lyric_source_panel_view();
             self.renderer.set_lyric_source_panel(source_panel);
             self.renderer.render(
                 gpu,
