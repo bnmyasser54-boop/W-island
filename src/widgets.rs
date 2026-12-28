@@ -4797,7 +4797,7 @@ impl WidgetRenderer {
         self.draw_prayer_sky(dc, brush, prayer, pill, pad_x, inner_w, ink, alpha, anim_time, now_day);
 
         // Header: title on the left, the city on the right.
-        self.draw_direct_text(
+        self.draw_direct_text_free(
             dc,
             "礼拜时间",
             &self.fmt_exp_hdr_bold,
@@ -4806,7 +4806,7 @@ impl WidgetRenderer {
             ink,
         );
         // The city stops short of the settings button in the corner.
-        self.draw_direct_text(
+        self.draw_direct_text_free(
             dc,
             &prayer.city,
             &self.fmt_exp_right_sub,
@@ -4823,7 +4823,7 @@ impl WidgetRenderer {
         // The next prayer's name on the left, and how long is left in the
         // middle (its time is already in the row below).
         let next_name = crate::prayer::row_name(prayer.next_row, cfg.prayer_names_english);
-        self.draw_direct_text(
+        self.draw_direct_text_free(
             dc,
             next_name,
             &self.fmt_exp_card_num,
@@ -4838,7 +4838,7 @@ impl WidgetRenderer {
         };
         let cd_w = self.measure_text_width(&cd, &self.fmt_exp_card_num, 220.0).ceil();
         let cd_x = (pill.x + (pill.w - cd_w) * 0.5).max(pill.x + pad_x + inner_w * 0.34);
-        self.draw_direct_text(
+        self.draw_direct_text_free(
             dc,
             &cd,
             &self.fmt_exp_card_num,
@@ -11573,6 +11573,34 @@ impl WidgetRenderer {
         (full_w, layout)
     }
 
+    /// Like `draw_direct_text`, but the box only places the text: nothing is
+    /// cut off when a large UI font makes the glyphs taller than the box.
+    fn draw_direct_text_free(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+        rect: Rect,
+        brush: &ID2D1SolidColorBrush,
+        color: D2D1_COLOR_F,
+    ) {
+        let text = crate::i18n::tr(text);
+        crate::gfx::with_utf16(&text, |wide| {
+            unsafe {
+                brush.SetColor(&color);
+                windows::Win32::Graphics::Direct2D::ID2D1RenderTarget::DrawText(
+                    dc,
+                    wide,
+                    fmt,
+                    &rect.d2d(),
+                    brush,
+                    windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+        });
+    }
+
     fn draw_direct_text(
         &self,
         dc: &ID2D1DeviceContext5,
@@ -12614,14 +12642,15 @@ pub fn prayer_alt_transitioning(speed: crate::prayer::PrayerAltSpeed) -> bool {
 }
 
 /// Alternate mode: which text is on (false = the time), and the transition
-/// progress 0..=1 (1 = settled on that text). `speed` stretches the cycle:
-/// 7 s on fast, 14 s on medium, 21 s on slow. The slide itself stays snappy.
+/// progress 0..=1 (1 = settled on that text). `speed` sets the whole cycle:
+/// 11 s on fast, 20 s on medium, 30 s on slow — two thirds on the time and
+/// one third on the time left. The slide itself stays snappy.
 fn prayer_alt_state(ms: u64, speed: crate::prayer::PrayerAltSpeed) -> (bool, f32) {
     const T: u64 = 380;
-    let s = speed.scale() as f64;
-    let a = (4000.0 * s) as u64;
-    let b = (2000.0 * s) as u64;
-    let cycle = a + T + b + T;
+    let cycle = speed.cycle_ms();
+    let body = cycle.saturating_sub(T * 2);
+    let a = body * 2 / 3;
+    let b = body - a;
     let t = ms % cycle;
     if t < a {
         (false, 1.0)

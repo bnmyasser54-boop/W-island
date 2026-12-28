@@ -128,12 +128,12 @@ impl PrayerAltSpeed {
             Self::Slow => "慢",
         }
     }
-    /// How much the 7-second cycle is stretched.
-    pub fn scale(self) -> f32 {
+    /// One full cycle: the time, the swap, the time left, the swap back.
+    pub fn cycle_ms(self) -> u64 {
         match self {
-            Self::Fast => 1.0,
-            Self::Medium => 2.0,
-            Self::Slow => 3.0,
+            Self::Fast => 11_000,
+            Self::Medium => 20_000,
+            Self::Slow => 30_000,
         }
     }
 }
