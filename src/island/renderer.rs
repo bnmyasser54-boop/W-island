@@ -7046,7 +7046,7 @@ fn format_local_time_strings(
     };
     let show_secs = style.shows_seconds();
     // 24-hour or 12-hour, with no AM/PM suffix either way.
-    let hour_shown = if use_24h { hour } else { crate::config::hour_on_12(hour) };
+    let hour_shown = if use_24h { hour } else { crate::config::hour_on_12(u32::from(hour)) as u16 };
     let time_part = if show_secs {
         format!("{:02}:{:02}:{:02}", hour_shown, minute, second)
     } else {
