@@ -1179,7 +1179,7 @@ unsafe extern "system" fn island_wndproc(
                             }
                         }
                     }
-                    if let Some(url) = app.island.take_pending_search_url(&app.cfg) {
+                    if let Some(url) = app.island.take_pending_search_url(&mut app.cfg) {
                         let wide = windows::core::HSTRING::from(url.as_str());
                         unsafe {
                             ShellExecuteW(None, w!("open"), &wide, None, None, SW_SHOW);
@@ -1204,9 +1204,9 @@ unsafe extern "system" fn island_wndproc(
                     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
                     let ctrl = (unsafe { GetKeyState(VK_CONTROL.0 as i32) } as u16 & 0x8000) != 0;
                     let shift = (unsafe { GetKeyState(VK_SHIFT.0 as i32) } as u16 & 0x8000) != 0;
-                    if app.island.on_search_keydown(wparam.0 as u32, ctrl, shift) {
+                    if app.island.on_search_keydown(wparam.0 as u32, ctrl, shift, &app.cfg) {
                         handled = true;
-                        if let Some(url) = app.island.take_pending_search_url(&app.cfg) {
+                        if let Some(url) = app.island.take_pending_search_url(&mut app.cfg) {
                             let wide = windows::core::HSTRING::from(url.as_str());
                             unsafe {
                                 ShellExecuteW(None, w!("open"), &wide, None, None, SW_SHOW);
@@ -1226,7 +1226,9 @@ unsafe extern "system" fn island_wndproc(
                 }
             }
             WM_KILLFOCUS => {
-                if app.island.is_search_active() {
+                // The launch flash after Enter keeps the bar up for a moment;
+                // the tick closes it once the flash ends.
+                if app.island.is_search_active() && !app.island.is_search_launching() {
                     app.island.close_search();
                     app.island.mark_dirty();
                     handled = true;
@@ -1235,7 +1237,10 @@ unsafe extern "system" fn island_wndproc(
             WM_ACTIVATE => {
                 // Lost activation while searching -> dismiss (safety net
                 // alongside the foreground poll in poll_cursor).
-                if (wparam.0 & 0xFFFF) == 0 && app.island.is_search_active() {
+                if (wparam.0 & 0xFFFF) == 0
+                    && app.island.is_search_active()
+                    && !app.island.is_search_launching()
+                {
                     app.island.close_search();
                     app.island.mark_dirty();
                     handled = true;

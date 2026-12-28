@@ -50,6 +50,12 @@ pub const LYRIC_GAP_RIGHT_VIZ: f32 = 6.0;
 pub const LYRIC_GAP_RIGHT_PLAIN: f32 = 8.5;
 const LYRIC_TEXT_OPTICAL_Y_OFFSET: f32 = -0.35;
 const NEUTRAL_ACCENT: [f32; 3] = [0.34, 0.74, 1.0];
+/// Search bar geometry: right-side engine chip and text column.
+pub(crate) const SEARCH_CHIP_PAD_X: f32 = 8.0;
+const SEARCH_CHIP_H: f32 = 20.0;
+const SEARCH_CHIP_RIGHT: f32 = 8.0;
+const SEARCH_CHIP_GAP: f32 = 8.0;
+const SEARCH_TEXT_LEFT: f32 = 40.0;
 const LYRIC_BLUR_PAD_X: f32 = 10.0;
 const LYRIC_BLUR_LANE_H: f32 = COMPACT_PILL_H;
 const COMPACT_ART_SIZE: f32 = 18.0;
@@ -1110,6 +1116,7 @@ pub struct IslandRenderer {
     fmt_toast_app: IDWriteTextFormat,
     fmt_toast_time: IDWriteTextFormat,
     fmt_search: IDWriteTextFormat,
+    fmt_search_chip: IDWriteTextFormat,
 
     dpi: f32,
     blur_effect: Option<ID2D1Effect>,
@@ -1145,6 +1152,8 @@ pub struct IslandRenderer {
     // Search bar state
     search_measure_text: String,
     search_measure_w: f32,
+    search_chip_measure_text: String,
+    search_chip_measure_w: f32,
     search_favicon_store: crate::search::FaviconStore,
     search_favicon_inflight: std::collections::HashSet<String>,
     search_favicon_host: String,
@@ -1163,6 +1172,10 @@ pub struct IslandRenderer {
     search_hint_key: String,
     search_hint_prev: String,
     search_hint_since: Instant,
+    // Right-side engine chip transition
+    search_chip_key: String,
+    search_chip_prev: String,
+    search_chip_since: Instant,
     accent_rgb: [f32; 3],
     cover_glow_transition: f32,
     background_glow: Option<([u32; 4], ID2D1RadialGradientBrush)>,
@@ -1315,6 +1328,14 @@ impl IslandRenderer {
             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
             false,
         )?;
+        let fmt_search_chip = gpu.create_text_format(
+            font,
+            10.5,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            false,
+        )?;
         let fmt_toast_app = gpu.create_text_format(
             font,
             11.0,
@@ -1350,6 +1371,7 @@ impl IslandRenderer {
             fmt_toast_title,
             fmt_toast_body,
             fmt_search,
+            fmt_search_chip,
             fmt_toast_app,
             fmt_toast_time,
             dpi,
@@ -1384,6 +1406,8 @@ impl IslandRenderer {
             idle_clock_measured_w: 0.0,
             search_measure_text: String::new(),
             search_measure_w: 0.0,
+            search_chip_measure_text: String::new(),
+            search_chip_measure_w: 0.0,
             search_favicon_store: crate::search::new_favicon_store(),
             search_favicon_inflight: std::collections::HashSet::new(),
             search_favicon_host: String::new(),
@@ -1400,6 +1424,9 @@ impl IslandRenderer {
             search_hint_key: String::new(),
             search_hint_prev: String::new(),
             search_hint_since: Instant::now(),
+            search_chip_key: String::new(),
+            search_chip_prev: String::new(),
+            search_chip_since: Instant::now(),
             accent_rgb: NEUTRAL_ACCENT,
             cover_glow_transition: 0.0,
             background_glow: None,
@@ -1474,25 +1501,34 @@ impl IslandRenderer {
         pill_w
     }
 
-    /// Visible search text (keyword prefix consumed) + its measured width,
-    /// used to size the minimal search pill. Returns (display_text, width).
-    pub fn measure_search_text_width(
-        &mut self,
-        gpu: &GpuContext,
-        text: &str,
-        sites: &[crate::search::SearchSite],
-    ) -> f32 {
+    /// Width of an arbitrary string in the search-bar font (cached by text),
+    /// used to size the minimal search pill (typed text + ghost completion).
+    pub fn measure_search_display_width(&mut self, gpu: &GpuContext, text: &str) -> f32 {
         if self.search_measure_text == text && self.search_measure_w > 0.0 {
             return self.search_measure_w;
         }
-        let display = crate::search::display_text(text, sites);
-        let w = if display.trim().is_empty() {
+        let w = if text.trim().is_empty() {
             0.0
         } else {
-            Self::measure_text_width_with_format(gpu, &self.fmt_search, &display)
+            Self::measure_text_width_with_format(gpu, &self.fmt_search, text)
         };
         self.search_measure_text = text.to_string();
         self.search_measure_w = w;
+        w
+    }
+
+    /// Width of the right-side engine chip: label text + horizontal padding.
+    pub fn measure_search_chip_width(&mut self, gpu: &GpuContext, label: &str) -> f32 {
+        if label.is_empty() {
+            return 0.0;
+        }
+        if self.search_chip_measure_text == label && self.search_chip_measure_w > 0.0 {
+            return self.search_chip_measure_w;
+        }
+        let tw = Self::measure_text_width_with_format(gpu, &self.fmt_search_chip, label);
+        let w = tw + SEARCH_CHIP_PAD_X * 2.0;
+        self.search_chip_measure_text = label.to_string();
+        self.search_chip_measure_w = w;
         w
     }
 
@@ -1745,9 +1781,23 @@ impl IslandRenderer {
             );
         }
 
+        // --- Right-side engine chip: what Enter will use ---
+        let chip_w = if frame.chip.is_empty() {
+            0.0
+        } else {
+            text_measure_raw(&self.dwrite_factory, &frame.chip, &self.fmt_search_chip)
+                + SEARCH_CHIP_PAD_X * 2.0
+        };
+        let chip_x = pill.x + pill.w - SEARCH_CHIP_RIGHT - chip_w;
+
         // --- Text ---
-        let text_x = pill.x + 40.0;
-        let avail_w = (pill.x + pill.w - 14.0 - text_x).max(24.0);
+        let text_x = pill.x + SEARCH_TEXT_LEFT;
+        let text_right = if chip_w > 0.0 {
+            chip_x - SEARCH_CHIP_GAP
+        } else {
+            pill.x + pill.w - 14.0
+        };
+        let avail_w = (text_right - text_x).max(24.0);
         let text_rect = Rect {
             x: text_x,
             y: pill.y + 2.0,
@@ -1847,6 +1897,35 @@ impl IslandRenderer {
                 self.solid_brush.SetColor(&text_col);
             }
             draw_text_no_snap(dc, &display, &self.fmt_search, text_rect.d2d(), &self.solid_brush);
+            // Inline ghost completion after the typed text (Tab accepts it).
+            if let Some(ghost) = frame.ghost.as_deref() {
+                if !ghost.is_empty() {
+                    let typed_w =
+                        text_measure_raw(&self.dwrite_factory, &display, &self.fmt_search);
+                    let gx = text_x + typed_w;
+                    let gw = text_right - gx;
+                    if gw > 6.0 {
+                        let mut col = muted_col;
+                        col.a *= 0.55;
+                        unsafe {
+                            self.solid_brush.SetColor(&col);
+                        }
+                        let g_rect = Rect {
+                            x: gx,
+                            y: text_rect.y,
+                            w: gw,
+                            h: text_rect.h,
+                        };
+                        draw_text_no_snap(
+                            dc,
+                            ghost,
+                            &self.fmt_search,
+                            g_rect.d2d(),
+                            &self.solid_brush,
+                        );
+                    }
+                }
+            }
         }
 
         // --- Caret ---
@@ -1856,14 +1935,123 @@ impl IslandRenderer {
             let caret_x = text_x + before_w;
             unsafe {
                 self.solid_brush.SetColor(&text_col);
-                dc.FillRectangle(
-                    &D2D_RECT_F {
-                        left: caret_x,
-                        top: cy - 8.5,
-                        right: caret_x + 1.4,
-                        bottom: cy + 8.5,
+                dc.FillRoundedRectangle(
+                    &windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: caret_x,
+                            top: cy - 8.5,
+                            right: caret_x + 1.6,
+                            bottom: cy + 8.5,
+                        },
+                        radiusX: 0.8,
+                        radiusY: 0.8,
                     },
                     &self.solid_brush,
+                );
+            }
+        }
+
+        // --- Right-side engine chip ---
+        if !frame.chip.is_empty() {
+            if self.search_chip_key != frame.chip {
+                self.search_chip_prev =
+                    std::mem::replace(&mut self.search_chip_key, frame.chip.clone());
+                self.search_chip_since = Instant::now();
+            }
+            let cd = 0.26 / speed;
+            let ct = (self.search_chip_since.elapsed().as_secs_f32() / cd).clamp(0.0, 1.0);
+            let accent = self.accent_rgb;
+            let draw_chip = |renderer: &mut Self, label: &str, alpha: f32, dy: f32| {
+                if alpha <= 0.01 || label.is_empty() {
+                    return;
+                }
+                let tw =
+                    text_measure_raw(&renderer.dwrite_factory, label, &renderer.fmt_search_chip);
+                let w = tw + SEARCH_CHIP_PAD_X * 2.0;
+                let r = Rect {
+                    x: pill.x + pill.w - SEARCH_CHIP_RIGHT - w,
+                    y: cy - SEARCH_CHIP_H * 0.5 + dy,
+                    w,
+                    h: SEARCH_CHIP_H,
+                };
+                unsafe {
+                    renderer.solid_brush.SetColor(&rgba(
+                        accent[0],
+                        accent[1],
+                        accent[2],
+                        0.16 * alpha,
+                    ));
+                    dc.FillRoundedRectangle(
+                        &windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT {
+                            rect: r.d2d(),
+                            radiusX: SEARCH_CHIP_H * 0.5,
+                            radiusY: SEARCH_CHIP_H * 0.5,
+                        },
+                        &renderer.solid_brush,
+                    );
+                    renderer.solid_brush.SetColor(&rgba(
+                        accent[0],
+                        accent[1],
+                        accent[2],
+                        0.92 * alpha,
+                    ));
+                }
+                draw_text_no_snap(
+                    dc,
+                    label,
+                    &renderer.fmt_search_chip,
+                    r.d2d(),
+                    &renderer.solid_brush,
+                );
+            };
+            let animating = !self.search_chip_prev.is_empty()
+                && self.search_chip_prev != frame.chip
+                && ct < 1.0;
+            if animating {
+                let prev = self.search_chip_prev.clone();
+                draw_chip(self, &prev, 1.0 - smoothstep(0.0, 0.55, ct), -4.0 * ct);
+                draw_chip(
+                    self,
+                    &frame.chip,
+                    smoothstep(0.2, 0.85, ct),
+                    4.0 * (1.0 - smoothstep(0.0, 0.85, ct)),
+                );
+            } else {
+                if ct >= 1.0 {
+                    self.search_chip_prev.clear();
+                }
+                draw_chip(self, &frame.chip, 1.0, 0.0);
+            }
+        } else {
+            self.search_chip_key.clear();
+            self.search_chip_prev.clear();
+        }
+
+        // --- Launch flash (Enter): a soft accent ring expanding off the pill ---
+        if let Some(p) = frame.launch {
+            let e = smoothstep(0.0, 1.0, p);
+            let grow = 5.0 * e;
+            let alpha = (1.0 - p) * (1.0 - p) * 0.85;
+            let ring = Rect {
+                x: pill.x - grow,
+                y: pill.y - grow,
+                w: pill.w + grow * 2.0,
+                h: pill.h + grow * 2.0,
+            };
+            let rr = (pill.h * 0.5 + grow).min(ring.w * 0.5);
+            let accent = self.accent_rgb;
+            unsafe {
+                self.solid_brush
+                    .SetColor(&rgba(accent[0], accent[1], accent[2], alpha));
+                dc.DrawRoundedRectangle(
+                    &windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT {
+                        rect: ring.d2d(),
+                        radiusX: rr,
+                        radiusY: rr,
+                    },
+                    &self.solid_brush,
+                    1.5,
+                    None,
                 );
             }
         }

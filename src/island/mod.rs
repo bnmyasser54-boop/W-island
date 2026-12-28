@@ -71,6 +71,9 @@ const LYRIC_TRANSITION_MIN_SECS: f32 = 0.44;
 const CANVAS_SHRINK_COOLDOWN_SECS: u64 = 15;
 const PASSTHROUGH_FADE_OUT_SECS: f32 = 0.16;
 const PASSTHROUGH_FADE_IN_SECS: f32 = 0.22;
+/// Length of the accent flash played after Enter before the search bar
+/// collapses (seconds).
+pub(crate) const SEARCH_LAUNCH_FLASH_SECS: f32 = 0.16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LyricSlotOwned {
@@ -609,6 +612,13 @@ pub struct IslandWindow {
     /// 0..1 selection highlight animation progress.
     search_sel_anim: f32,
     search_opened_at: Instant,
+    /// Index into `cfg.search_history` while browsing with Up/Down.
+    search_hist_idx: Option<usize>,
+    /// Text that was in the bar before history browsing started.
+    search_hist_draft: String,
+    /// When Enter launched a search: drives the brief launch flash before the
+    /// bar collapses.
+    search_launch_at: Option<Instant>,
 }
 
 pub struct SearchFrame {
@@ -628,6 +638,12 @@ pub struct SearchFrame {
     pub hint_word: Option<String>,
     /// Animation speed multiplier from settings.
     pub anim_speed: f32,
+    /// Inline completion suffix drawn as ghost text after the typed text.
+    pub ghost: Option<String>,
+    /// Right-side chip label: the site Enter will use (or "open URL").
+    pub chip: String,
+    /// 0..1 progress of the brief launch flash after Enter (None = idle).
+    pub launch: Option<f32>,
 }
 
 fn insert_char(buf: &mut String, caret: &mut usize, ch: char) {
@@ -864,6 +880,9 @@ impl IslandWindow {
                 search_sel: None,
                 search_sel_anim: 0.0,
                 search_opened_at: Instant::now(),
+                search_hist_idx: None,
+                search_hist_draft: String::new(),
+                search_launch_at: None,
                 track_blur_pulse: 0.0,
                 last_track_revision: None,
                 motion_enabled: system_animation_enabled(),
@@ -1457,6 +1476,9 @@ impl IslandWindow {
         self.search_sel = None;
         self.search_sel_anim = 0.0;
         self.search_opened_at = Instant::now();
+        self.search_hist_idx = None;
+        self.search_hist_draft.clear();
+        self.search_launch_at = None;
         self.active_toast = None;
         self.pending_banner = None;
         self.set_expanded(false);
@@ -1475,6 +1497,9 @@ impl IslandWindow {
         self.search_prefill = None;
         self.search_sel = None;
         self.search_sel_anim = 0.0;
+        self.search_hist_idx = None;
+        self.search_hist_draft.clear();
+        self.search_launch_at = None;
         self.set_search_focus(false);
         self.dirty = true;
     }
@@ -1568,6 +1593,7 @@ impl IslandWindow {
         let mut buf = std::mem::take(&mut self.search_text);
         insert_char(&mut buf, &mut self.search_caret, ch);
         self.search_text = buf;
+        self.search_hist_idx = None;
         self.search_caret_visible = true;
         self.search_last_blink = Instant::now();
         self.dirty = true;
@@ -1577,10 +1603,17 @@ impl IslandWindow {
     /// Handle a virtual key in search mode. `submit` is set when Enter was
     /// pressed (the caller then opens the URL / closes).
     /// Returns true if the key was consumed.
-    pub fn on_search_keydown(&mut self, vk: u32, ctrl: bool, shift: bool) -> bool {
+    pub fn on_search_keydown(
+        &mut self,
+        vk: u32,
+        ctrl: bool,
+        shift: bool,
+        cfg: &AppConfig,
+    ) -> bool {
         if !self.search_active {
             return false;
         }
+        let text_len = self.search_text.chars().count();
         match vk {
             0x1B => {
                 if self.search_sel.is_some() {
@@ -1592,12 +1625,38 @@ impl IslandWindow {
                 true
             }
             0x0D => self.on_search_enter(),
+            0x09 => {
+                // Tab: accept the inline completion (keyword or history).
+                if let Some((text, caret)) = self.search_completion(cfg) {
+                    self.search_text = text;
+                    self.search_caret = caret;
+                    self.search_sel = None;
+                    self.search_hist_idx = None;
+                    self.search_caret_visible = true;
+                    self.search_last_blink = Instant::now();
+                    self.dirty = true;
+                    true
+                } else {
+                    false
+                }
+            }
+            0x26 => {
+                // Up: older search from the history.
+                self.search_history_step(-1, cfg)
+            }
+            0x28 => {
+                // Down: newer search from the history (ends at the draft).
+                self.search_history_step(1, cfg)
+            }
             0x08 => {
                 if self.search_sel.is_some() {
                     self.delete_selection();
+                } else if ctrl {
+                    self.delete_word_backward();
                 } else {
                     backspace_char(&mut self.search_text, &mut self.search_caret);
                 }
+                self.search_hist_idx = None;
                 self.search_caret_visible = true;
                 self.search_last_blink = Instant::now();
                 self.dirty = true;
@@ -1606,52 +1665,93 @@ impl IslandWindow {
             0x2E => {
                 if self.search_sel.is_some() {
                     self.delete_selection();
+                } else if ctrl {
+                    self.delete_word_forward();
                 } else {
                     delete_char(&mut self.search_text, &mut self.search_caret);
                 }
+                self.search_hist_idx = None;
                 self.search_caret_visible = true;
                 self.search_last_blink = Instant::now();
                 self.dirty = true;
                 true
             }
             0x25 => {
-                if let Some((a, _)) = self.search_sel.take() {
-                    self.search_caret = a;
+                // Left (Shift extends the selection).
+                let target = if let Some((a, _)) = self.search_sel {
+                    a
                 } else {
-                    self.search_caret = self.search_caret.saturating_sub(1);
+                    self.search_caret.saturating_sub(1)
+                };
+                if shift {
+                    self.search_select_to(target);
+                } else {
+                    self.search_sel = None;
+                    self.search_caret = target;
+                    self.search_caret_visible = true;
+                    self.search_last_blink = Instant::now();
+                    self.dirty = true;
                 }
-                self.search_caret_visible = true;
-                self.search_last_blink = Instant::now();
-                self.dirty = true;
                 true
             }
             0x27 => {
-                if let Some((_, b)) = self.search_sel.take() {
-                    self.search_caret = b;
-                } else {
-                    let n = self.search_text.chars().count();
-                    self.search_caret = (self.search_caret + 1).min(n);
+                // Right: accept the completion at the end of the text, or
+                // collapse the selection to its right edge.
+                if !shift
+                    && self.search_sel.is_none()
+                    && self.search_caret == text_len
+                    && self.search_completion(cfg).is_some()
+                {
+                    if let Some((text, caret)) = self.search_completion(cfg) {
+                        self.search_text = text;
+                        self.search_caret = caret;
+                        self.search_hist_idx = None;
+                        self.search_caret_visible = true;
+                        self.search_last_blink = Instant::now();
+                        self.dirty = true;
+                        return true;
+                    }
                 }
-                self.search_caret_visible = true;
-                self.search_last_blink = Instant::now();
-                self.dirty = true;
+                let target = if let Some((_, b)) = self.search_sel {
+                    b
+                } else {
+                    (self.search_caret + 1).min(text_len)
+                };
+                if shift {
+                    self.search_select_to(target);
+                } else {
+                    self.search_sel = None;
+                    self.search_caret = target;
+                    self.search_caret_visible = true;
+                    self.search_last_blink = Instant::now();
+                    self.dirty = true;
+                }
                 true
             }
-            0x21 => {
-                self.search_sel = None;
-                self.search_caret = 0;
-                self.search_caret_visible = true;
-                self.search_last_blink = Instant::now();
-                self.dirty = true;
+            0x24 | 0x21 => {
+                // Home / PageUp: start of the text.
+                if shift {
+                    self.search_select_to(0);
+                } else {
+                    self.search_sel = None;
+                    self.search_caret = 0;
+                    self.search_caret_visible = true;
+                    self.search_last_blink = Instant::now();
+                    self.dirty = true;
+                }
                 true
             }
-            0x24 => {
-                self.search_sel = None;
-                let n = self.search_text.chars().count();
-                self.search_caret = n;
-                self.search_caret_visible = true;
-                self.search_last_blink = Instant::now();
-                self.dirty = true;
+            0x23 | 0x22 => {
+                // End / PageDown: end of the text.
+                if shift {
+                    self.search_select_to(text_len);
+                } else {
+                    self.search_sel = None;
+                    self.search_caret = text_len;
+                    self.search_caret_visible = true;
+                    self.search_last_blink = Instant::now();
+                    self.dirty = true;
+                }
                 true
             }
             0x41 if ctrl => {
@@ -1683,6 +1783,7 @@ impl IslandWindow {
                 crate::settings::input::write_clipboard_unicode(&text);
                 if self.search_sel.is_some() {
                     self.delete_selection();
+                    self.search_hist_idx = None;
                     self.dirty = true;
                 }
                 true
@@ -1697,6 +1798,7 @@ impl IslandWindow {
                             insert_char(&mut self.search_text, &mut self.search_caret, ch);
                         }
                     }
+                    self.search_hist_idx = None;
                     self.search_caret_visible = true;
                     self.search_last_blink = Instant::now();
                     self.dirty = true;
@@ -1705,6 +1807,220 @@ impl IslandWindow {
             }
             _ => false,
         }
+    }
+
+    /// Extend or shrink the selection from its anchor to `new_caret`.
+    fn search_select_to(&mut self, new_caret: usize) {
+        let n = self.search_text.chars().count();
+        let new_caret = new_caret.min(n);
+        let anchor = match self.search_sel {
+            Some((a, b)) => {
+                if self.search_caret == a {
+                    b
+                } else {
+                    a
+                }
+            }
+            None => self.search_caret,
+        };
+        self.search_caret = new_caret;
+        if anchor == new_caret {
+            self.search_sel = None;
+        } else {
+            self.search_sel = Some((anchor.min(new_caret), anchor.max(new_caret)));
+            self.search_sel_anim = 1.0;
+        }
+        self.search_caret_visible = true;
+        self.search_last_blink = Instant::now();
+        self.dirty = true;
+    }
+
+    /// Ctrl+Backspace: delete the word (and any spaces) before the caret.
+    fn delete_word_backward(&mut self) {
+        let chars: Vec<char> = self.search_text.chars().collect();
+        let caret = self.search_caret.min(chars.len());
+        let mut i = caret;
+        while i > 0 && chars[i - 1].is_whitespace() {
+            i -= 1;
+        }
+        while i > 0 && !chars[i - 1].is_whitespace() {
+            i -= 1;
+        }
+        if i < caret {
+            let a = char_to_byte_pub(&self.search_text, i);
+            let b = char_to_byte_pub(&self.search_text, caret);
+            self.search_text.replace_range(a..b, "");
+            self.search_caret = i;
+        }
+    }
+
+    /// Ctrl+Delete: delete the word after the caret.
+    fn delete_word_forward(&mut self) {
+        let chars: Vec<char> = self.search_text.chars().collect();
+        let caret = self.search_caret.min(chars.len());
+        let mut i = caret;
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        while i < chars.len() && !chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i > caret {
+            let a = char_to_byte_pub(&self.search_text, caret);
+            let b = char_to_byte_pub(&self.search_text, i);
+            self.search_text.replace_range(a..b, "");
+        }
+    }
+
+    /// Up/Down over the recent-search history. `dir` is -1 (older) or 1
+    /// (newer). Returns false when there is no history to step through.
+    fn search_history_step(&mut self, dir: i32, cfg: &AppConfig) -> bool {
+        if !cfg.search_history_enabled || cfg.search_history.is_empty() {
+            return false;
+        }
+        let hist = &cfg.search_history;
+        if dir < 0 {
+            let next = match self.search_hist_idx {
+                None => {
+                    self.search_hist_draft = self.search_text.clone();
+                    0
+                }
+                Some(i) => (i + 1).min(hist.len() - 1),
+            };
+            self.search_hist_idx = Some(next);
+            self.search_text = hist[next].clone();
+        } else {
+            match self.search_hist_idx {
+                None => return false,
+                Some(0) => {
+                    self.search_hist_idx = None;
+                    self.search_text = std::mem::take(&mut self.search_hist_draft);
+                }
+                Some(i) => {
+                    let next = i - 1;
+                    self.search_hist_idx = Some(next);
+                    self.search_text = hist[next].clone();
+                }
+            }
+        }
+        self.search_caret = self.search_text.chars().count();
+        self.search_sel = None;
+        self.search_caret_visible = true;
+        self.search_last_blink = Instant::now();
+        self.dirty = true;
+        true
+    }
+
+    /// The completion offered by Tab / Right-arrow: (new text, new caret).
+    fn search_completion(&self, cfg: &AppConfig) -> Option<(String, usize)> {
+        if self.search_sel.is_some() {
+            return None;
+        }
+        if self.search_caret != self.search_text.chars().count() {
+            return None;
+        }
+        let sites = cfg.all_search_sites();
+        let text = &self.search_text;
+        if let Some(kw) = crate::search::keyword_completion(text, &sites) {
+            if text.trim_start().len() == text.len() {
+                let mut s = kw;
+                s.push(' ');
+                let caret = s.chars().count();
+                return Some((s, caret));
+            }
+        }
+        if cfg.search_history_enabled {
+            if let Some(full) = crate::search::history_completion(text, &cfg.search_history) {
+                let caret = full.chars().count();
+                return Some((full, caret));
+            }
+        }
+        None
+    }
+
+    /// Inline ghost suffix shown after the typed text (None when there is
+    /// nothing to complete or the caret is not at the end).
+    fn search_ghost(&self, cfg: &AppConfig) -> Option<String> {
+        if self.search_sel.is_some() {
+            return None;
+        }
+        if self.search_caret != self.search_text.chars().count() {
+            return None;
+        }
+        let text = &self.search_text;
+        if text.trim().is_empty() {
+            return None;
+        }
+        let sites = cfg.all_search_sites();
+        if let Some(kw) = crate::search::keyword_completion(text, &sites) {
+            let t = text.trim_start();
+            if t.len() == text.len() {
+                return Some(kw.chars().skip(t.chars().count()).collect());
+            }
+        }
+        if cfg.search_history_enabled {
+            if let Some(full) = crate::search::history_completion(text, &cfg.search_history) {
+                return Some(full.chars().skip(text.chars().count()).collect());
+            }
+        }
+        None
+    }
+
+    /// The label of the right-side chip: what Enter will use right now.
+    fn search_chip_label(
+        &self,
+        cfg: &AppConfig,
+        sites: &[crate::search::SearchSite],
+        default_idx: usize,
+    ) -> String {
+        let text = self.search_text.trim();
+        if text.is_empty() {
+            return sites
+                .get(default_idx)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+        }
+        if let Some(kw) = crate::search::keyword_completion(text, sites) {
+            if let Some(site) = sites.iter().find(|s| s.keyword == kw) {
+                return site.name.clone();
+            }
+        }
+        if crate::search::direct_url(text, sites).is_some() {
+            return crate::i18n::tr("打开网址").to_string();
+        }
+        match crate::search::parse_query(text, sites, default_idx) {
+            Some((site, _)) => site.name.clone(),
+            None => String::new(),
+        }
+    }
+
+    /// "search"/"open" hint word when a keyword prefix is active and the
+    /// query is still empty.
+    fn search_hint_word(
+        &self,
+        cfg: &AppConfig,
+        sites: &[crate::search::SearchSite],
+        default_idx: usize,
+    ) -> Option<String> {
+        if !cfg.search_open_hint {
+            return None;
+        }
+        let (consumed, query) = crate::search::split_prefix(&self.search_text, sites);
+        if consumed == 0 || !query.trim().is_empty() {
+            return None;
+        }
+        crate::search::parse_query(&self.search_text, sites, default_idx).map(|(site, _)| {
+            if site.has_search() {
+                crate::i18n::tr("搜索").to_string()
+            } else {
+                crate::i18n::tr("打开").to_string()
+            }
+        })
+    }
+
+    /// True while the launch flash after Enter is playing.
+    pub fn is_search_launching(&self) -> bool {
+        self.search_launch_at.is_some()
     }
 
     /// Enter in search mode: open the resolved URL and close the bar.
@@ -1724,13 +2040,23 @@ impl IslandWindow {
 
     /// Resolve + open the pending search text against cfg. Called by main
     /// after key handling so cfg access stays in one place.
-    pub fn take_pending_search_url(&mut self, cfg: &AppConfig) -> Option<String> {
+    pub fn take_pending_search_url(&mut self, cfg: &mut AppConfig) -> Option<String> {
         let text = self.pending_search_url.take()?;
         let sites = cfg.all_search_sites();
         let idx = cfg.search_default_index();
-        let (site, query) = crate::search::parse_query(&text, &sites, idx)?;
-        let url = crate::search::build_url(site, &query);
-        self.close_search();
+        let url = if let Some(direct) = crate::search::direct_url(&text, &sites) {
+            direct
+        } else {
+            let (site, query) = crate::search::parse_query(&text, &sites, idx)?;
+            crate::search::build_url(site, &query)
+        };
+        if cfg.search_history_enabled {
+            cfg.record_search_history(&text);
+            cfg.save();
+        }
+        // Keep the bar on screen for a brief launch flash; tick closes it.
+        self.search_launch_at = Some(Instant::now());
+        self.search_hist_idx = None;
         Some(url)
     }
 
@@ -1742,11 +2068,24 @@ impl IslandWindow {
             (w, H, H * 0.5)
         } else {
             let sites = cfg.all_search_sites();
-            let text_w = self
-                .renderer
-                .measure_search_text_width(gpu, &self.search_text, &sites);
-            // icon slot (36) + text + right padding (16); grows with content.
-            let w = (36.0 + text_w + 16.0).clamp(96.0, max_w);
+            let default_idx = cfg.search_default_index();
+            let display = crate::search::display_text(&self.search_text, &sites);
+            let text_w = if display.trim().is_empty() {
+                let hint_w = match self.search_hint_word(cfg, &sites, default_idx) {
+                    Some(hint) => self.renderer.measure_search_display_width(gpu, &hint),
+                    None => 0.0,
+                };
+                let ph = crate::i18n::tr("搜索…");
+                hint_w.max(self.renderer.measure_search_display_width(gpu, &ph))
+            } else {
+                let ghost = self.search_ghost(cfg).unwrap_or_default();
+                self.renderer
+                    .measure_search_display_width(gpu, &format!("{display}{ghost}"))
+            };
+            let chip = self.search_chip_label(cfg, &sites, default_idx);
+            let chip_w = self.renderer.measure_search_chip_width(gpu, &chip);
+            // icon slot (40) + text + gap (8) + chip + right margin (8).
+            let w = (40.0 + text_w + 8.0 + chip_w + 8.0).clamp(96.0, max_w);
             (w, H, H * 0.5)
         }
     }
@@ -1757,13 +2096,8 @@ impl IslandWindow {
         }
         let sites = cfg.all_search_sites();
         let default_idx = cfg.search_default_index();
-        let (_, query) = crate::search::split_prefix(&self.search_text, &sites);
+        let (consumed_chars, query) = crate::search::split_prefix(&self.search_text, &sites);
         let qlen = query.chars().count();
-        let consumed_chars = self
-            .search_text
-            .chars()
-            .count()
-            .saturating_sub(qlen);
         let sel = self
             .search_sel
             .map(|(a, b)| {
@@ -1772,19 +2106,12 @@ impl IslandWindow {
                 (da.min(db), da.max(db))
             })
             .filter(|(a, b)| a < b);
-        // Hint word ("search"/"open") when a keyword prefix is active and
-        // the query is still empty.
-        let hint_word = if cfg.search_open_hint && consumed_chars > 0 && query.trim().is_empty() {
-            crate::search::parse_query(&self.search_text, &sites, default_idx).map(|(site, _)| {
-                if site.has_search() {
-                    crate::i18n::tr("搜索").to_string()
-                } else {
-                    crate::i18n::tr("打开").to_string()
-                }
-            })
-        } else {
-            None
-        };
+        let hint_word = self.search_hint_word(cfg, &sites, default_idx);
+        let ghost = self.search_ghost(cfg);
+        let chip = self.search_chip_label(cfg, &sites, default_idx);
+        let launch = self
+            .search_launch_at
+            .map(|t| (t.elapsed().as_secs_f32() / SEARCH_LAUNCH_FLASH_SECS).clamp(0.0, 1.0));
         Some(SearchFrame {
             text: self.search_text.clone(),
             caret: self.search_caret,
@@ -1797,6 +2124,9 @@ impl IslandWindow {
             sel_anim: self.search_sel_anim,
             hint_word,
             anim_speed: cfg.search_anim_speed,
+            ghost,
+            chip,
+            launch,
         })
     }
 
@@ -2411,7 +2741,9 @@ impl IslandWindow {
             // Search bar owns the island: no hover expand/collapse. But if
             // another window took the foreground (click outside / Alt+Tab),
             // dismiss the bar — this is the reliable close path.
-            if self.search_opened_at.elapsed() > Duration::from_millis(250) {
+            if self.search_opened_at.elapsed() > Duration::from_millis(250)
+                && self.search_launch_at.is_none()
+            {
                 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
                 let fg = unsafe { GetForegroundWindow() };
                 if !fg.is_invalid() && fg != self.hwnd {
@@ -4168,6 +4500,16 @@ impl IslandWindow {
             self.search_caret_visible = !self.search_caret_visible;
             self.search_last_blink = Instant::now();
             self.dirty = true;
+        }
+        // Launch flash after Enter: hold the bar a moment, then collapse.
+        if self.search_active {
+            if let Some(t) = self.search_launch_at {
+                if t.elapsed().as_secs_f32() >= SEARCH_LAUNCH_FLASH_SECS {
+                    self.search_launch_at = None;
+                    self.close_search();
+                    self.dirty = true;
+                }
+            }
         }
         let search_frame_now = self.search_frame(cfg);
         let (mut target_w, target_h, target_r, target_morph) = if self.search_active && self.active_banner.is_none() && self.active_toast.is_none() {

@@ -207,6 +207,139 @@ pub fn normalize_url(raw: &str) -> String {
     }
 }
 
+/// Host part of a URL-ish text (no scheme required), without userinfo or port.
+fn bare_host(text: &str) -> &str {
+    let end = text
+        .find(|c| c == '/' || c == '?' || c == '#')
+        .unwrap_or(text.len());
+    let authority = &text[..end];
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    host_port.split(':').next().unwrap_or(host_port)
+}
+
+fn is_ipv4(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() == 4
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.len() <= 3 && l.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// True when `text` looks like a URL or bare domain that should be opened
+/// directly instead of searched: `github.com`, `https://example.com/a`,
+/// `localhost:3000`, `192.168.1.10`.
+pub fn looks_like_url(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || t.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return true;
+    }
+    let host = bare_host(t);
+    if host.is_empty() {
+        return false;
+    }
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 || labels.len() > 8 {
+        return false;
+    }
+    if labels.iter().any(|l| l.is_empty() || l.len() > 63) {
+        return false;
+    }
+    if !labels
+        .iter()
+        .all(|l| l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    {
+        return false;
+    }
+    if is_ipv4(host) {
+        return true;
+    }
+    let tld = labels[labels.len() - 1];
+    tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+/// When `text` has no site keyword in front and looks like a URL/domain,
+/// return the URL to open directly (scheme added when missing).
+pub fn direct_url(text: &str, sites: &[SearchSite]) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty() || !looks_like_url(t) {
+        return None;
+    }
+    let first_end = t.find(char::is_whitespace).unwrap_or(t.len());
+    let first = &t[..first_end];
+    if sites.iter().any(|s| s.keyword.eq_ignore_ascii_case(first)) {
+        return None;
+    }
+    if t.contains("://") {
+        return Some(t.to_string());
+    }
+    let host = bare_host(t);
+    let local = host.eq_ignore_ascii_case("localhost")
+        || host.starts_with("127.")
+        || host.starts_with("192.168.")
+        || host.starts_with("10.");
+    Some(format!(
+        "{}{}",
+        if local { "http://" } else { "https://" },
+        t
+    ))
+}
+
+/// The keyword a partially typed first token can be completed to.
+/// None when the token is already a keyword, is followed by a space, or
+/// matches several keywords.
+pub fn keyword_completion(text: &str, sites: &[SearchSite]) -> Option<String> {
+    let t = text.trim_start();
+    if t.is_empty() || t.contains(char::is_whitespace) {
+        return None;
+    }
+    let lower = t.to_lowercase();
+    if sites.iter().any(|s| s.keyword.eq_ignore_ascii_case(&lower)) {
+        return None;
+    }
+    let mut hits = sites
+        .iter()
+        .filter(|s| s.keyword.len() > lower.len() && s.keyword.starts_with(&lower));
+    let first = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    Some(first.keyword.clone())
+}
+
+/// The most recent search that starts with `text` (case-insensitive) and is
+/// longer than it — used for inline ghost completion.
+pub fn history_completion(text: &str, history: &[String]) -> Option<String> {
+    let p = text.trim();
+    if p.is_empty() {
+        return None;
+    }
+    let p_chars = p.chars().count();
+    for h in history {
+        let mut hc = h.chars();
+        let mut matches = true;
+        for pc in p.chars() {
+            match hc.next() {
+                Some(c) if c.to_lowercase().eq(pc.to_lowercase()) => {}
+                _ => {
+                    matches = false;
+                    break;
+                }
+            }
+        }
+        if matches && h.chars().count() > p_chars {
+            return Some(h.clone());
+        }
+    }
+    None
+}
+
 const FAVICON_MAX_BYTES: usize = 512 * 1024;
 
 /// Candidate favicon endpoints, best quality first.
@@ -406,6 +539,83 @@ mod tests {
         assert_eq!(host_of_url("example.com/path"), "example.com");
         assert_eq!(host_of_url("https://sub.example.com:8443/x"), "sub.example.com");
         assert_eq!(host_of_url(""), "");
+    }
+
+    #[test]
+    fn looks_like_url_accepts_domains_and_rejects_queries() {
+        assert!(looks_like_url("github.com"));
+        assert!(looks_like_url("github.com/foo/bar?x=1"));
+        assert!(looks_like_url("https://example.com"));
+        assert!(looks_like_url("http://localhost:3000"));
+        assert!(looks_like_url("localhost:8080"));
+        assert!(looks_like_url("192.168.1.10"));
+        assert!(looks_like_url("www.youtube.com/watch?v=abc"));
+        assert!(looks_like_url("sub.example.co.uk"));
+        assert!(!looks_like_url("cute cat"));
+        assert!(!looks_like_url("hello"));
+        assert!(!looks_like_url("hello."));
+        assert!(!looks_like_url(".com"));
+        assert!(!looks_like_url("a..com"));
+        assert!(!looks_like_url(""));
+        assert!(!looks_like_url("file.tar.gz2"));
+    }
+
+    #[test]
+    fn direct_url_adds_scheme_and_skips_keyword_text() {
+        let s = sites();
+        assert_eq!(
+            direct_url("github.com", &s),
+            Some("https://github.com".to_string())
+        );
+        assert_eq!(
+            direct_url("http://example.com/a", &s),
+            Some("http://example.com/a".to_string())
+        );
+        assert_eq!(
+            direct_url("localhost:3000", &s),
+            Some("http://localhost:3000".to_string())
+        );
+        // A keyword prefix always wins over URL detection.
+        assert_eq!(direct_url("yt cats", &s), None);
+        assert_eq!(direct_url("g", &s), None);
+        assert_eq!(direct_url("cute cat", &s), None);
+    }
+
+    #[test]
+    fn keyword_completion_finds_unique_prefixes() {
+        let s = sites();
+        assert_eq!(keyword_completion("y", &s), Some("yt".to_string()));
+        assert_eq!(keyword_completion("w", &s), Some("wiki".to_string()));
+        // Exact keyword: nothing to complete.
+        assert_eq!(keyword_completion("yt", &s), None);
+        // Space typed: keyword phase is over.
+        assert_eq!(keyword_completion("y ", &s), None);
+        assert_eq!(keyword_completion("", &s), None);
+        // Unknown prefix.
+        assert_eq!(keyword_completion("q", &s), None);
+        // Ambiguous prefixes (two user sites with the same first letter).
+        let mut both = s.clone();
+        both.push(SearchSite::new("zz", "Zeta", "https://zeta.example/", "", false));
+        both.push(SearchSite::new("zy", "Zed", "https://zed.example/", "", false));
+        assert_eq!(keyword_completion("z", &both), None);
+        assert_eq!(keyword_completion("zz", &both), None);
+        assert_eq!(keyword_completion("zy", &both), None);
+    }
+
+    #[test]
+    fn history_completion_matches_case_insensitive_prefix() {
+        let hist = vec![
+            "youtube cats".to_string(),
+            "GitHub rust".to_string(),
+            "hello".to_string(),
+        ];
+        assert_eq!(
+            history_completion("git", &hist),
+            Some("GitHub rust".to_string())
+        );
+        assert_eq!(history_completion("hello", &hist), None);
+        assert_eq!(history_completion("", &hist), None);
+        assert_eq!(history_completion("zzz", &hist), None);
     }
 
     #[test]

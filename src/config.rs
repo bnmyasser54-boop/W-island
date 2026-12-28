@@ -42,6 +42,8 @@ pub const LIQUID_GLASS_MAGNIFY_DEFAULT: f32 = 1.12;
 pub const UI_FONT_SIZE_PX_MIN: u32 = 9;
 pub const UI_FONT_SIZE_PX_MAX: u32 = 14;
 pub const UI_FONT_SIZE_PX_DEFAULT: u32 = 12;
+/// How many recent searches are kept in `search_history`.
+pub const SEARCH_HISTORY_MAX: usize = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GlassMaterial {
@@ -503,6 +505,12 @@ pub struct AppConfig {
     /// "follow" (icon follows active engine) or "unified" (single icon).
     #[serde(default = "default_search_icon_mode")]
     pub search_icon_mode: String,
+    /// Remember recent searches (Up/Down in the bar, inline completion).
+    #[serde(default = "default_true")]
+    pub search_history_enabled: bool,
+    /// Recent searches, most recent first (at most `SEARCH_HISTORY_MAX`).
+    #[serde(default)]
+    pub search_history: Vec<String>,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -681,6 +689,8 @@ impl Default for AppConfig {
             search_sites: Vec::new(),
             search_default_engine: default_search_default_engine(),
             search_icon_mode: default_search_icon_mode(),
+            search_history_enabled: true,
+            search_history: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -730,6 +740,19 @@ impl AppConfig {
 
     pub fn search_icon_mode_parsed(&self) -> crate::search::SearchIconMode {
         crate::search::SearchIconMode::from_str(&self.search_icon_mode)
+    }
+
+    /// Push a search to the front of the history (deduplicated, capped).
+    pub fn record_search_history(&mut self, text: &str) {
+        let t = text.trim();
+        if t.is_empty() || !self.search_history_enabled {
+            return;
+        }
+        let entry: String = t.chars().take(200).collect();
+        self.search_history
+            .retain(|h| !h.eq_ignore_ascii_case(&entry));
+        self.search_history.insert(0, entry);
+        self.search_history.truncate(SEARCH_HISTORY_MAX);
     }
 
     pub fn can_direct_expand_widget(&self, kind: WidgetKind) -> bool {
@@ -1012,6 +1035,19 @@ impl AppConfig {
             if !matches!(self.search_icon_mode.as_str(), "follow" | "unified") {
                 self.search_icon_mode = default_search_icon_mode();
             }
+            // Search history: trim, drop empties/dupes, cap the list.
+            {
+                let mut seen: Vec<String> = Vec::new();
+                self.search_history.retain_mut(|h| {
+                    *h = h.trim().chars().take(200).collect();
+                    if h.is_empty() || seen.iter().any(|s| s.eq_ignore_ascii_case(h)) {
+                        return false;
+                    }
+                    seen.push(h.clone());
+                    true
+                });
+                self.search_history.truncate(SEARCH_HISTORY_MAX);
+            }
             if !self.search_anim_speed.is_finite() {
                 self.search_anim_speed = default_search_anim_speed();
             }
@@ -1174,6 +1210,34 @@ pub fn toggle_game_process_in_list(list: &mut String, exe_name: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_history_records_dedupes_and_caps() {
+        let mut cfg = AppConfig::default();
+        assert!(cfg.search_history_enabled);
+        cfg.record_search_history("  cats  ");
+        cfg.record_search_history("dogs");
+        cfg.record_search_history("CATS");
+        assert_eq!(cfg.search_history, vec!["CATS".to_string(), "dogs".to_string()]);
+        for i in 0..40 {
+            cfg.record_search_history(&format!("q{i}"));
+        }
+        assert_eq!(cfg.search_history.len(), SEARCH_HISTORY_MAX);
+        assert_eq!(cfg.search_history[0], "q39");
+        // Disabled: nothing is recorded.
+        cfg.search_history_enabled = false;
+        cfg.record_search_history("ignored");
+        assert_eq!(cfg.search_history[0], "q39");
+        // Sanitize trims, drops empties/dupes and caps the list.
+        cfg.search_history = vec![
+            "  a  ".to_string(),
+            "".to_string(),
+            "a".to_string(),
+            "b".to_string(),
+        ];
+        cfg.sanitize();
+        assert_eq!(cfg.search_history, vec!["a".to_string(), "b".to_string()]);
+    }
 
     #[test]
     fn ui_font_settings_default_to_system_and_sanitize_to_safe_sizes() {

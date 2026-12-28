@@ -555,6 +555,16 @@ pub(super) const ITEMS: &[(SettingsTab, &str, &str)] = &[
         "自定义站点",
         "添加自己的站点：填写关键词与网址，可选搜索地址格式（含 %s）",
     ),
+    (
+        SettingsTab::WidgetSearch,
+        "记录搜索历史",
+        "记录最近搜索过的内容，输入时按上下键翻看，Tab 补全",
+    ),
+    (
+        SettingsTab::WidgetSearch,
+        "清空搜索历史",
+        "清除已记录的搜索历史",
+    ),
     (SettingsTab::WidgetSearch, "组件排序", "灵动岛组件显示顺序"),
 ];
 

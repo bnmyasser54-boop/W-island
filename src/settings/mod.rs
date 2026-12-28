@@ -1154,6 +1154,7 @@ pub enum ResetField {
     SearchStripIcon,
     SearchOpenHint,
     SearchAnimSpeed,
+    SearchHistoryEnabled,
 }
 
 impl ResetField {
@@ -1380,6 +1381,7 @@ impl ResetField {
             Self::SearchStripIcon => cfg.search_show_strip_icon != def.search_show_strip_icon,
             Self::SearchOpenHint => cfg.search_open_hint != def.search_open_hint,
             Self::SearchAnimSpeed => (cfg.search_anim_speed - def.search_anim_speed).abs() > 0.01,
+            Self::SearchHistoryEnabled => cfg.search_history_enabled != def.search_history_enabled,
         }
     }
 
@@ -1617,6 +1619,7 @@ impl ResetField {
             Self::SearchStripIcon => cfg.search_show_strip_icon = def.search_show_strip_icon,
             Self::SearchOpenHint => cfg.search_open_hint = def.search_open_hint,
             Self::SearchAnimSpeed => cfg.search_anim_speed = def.search_anim_speed,
+            Self::SearchHistoryEnabled => cfg.search_history_enabled = def.search_history_enabled,
         }
         true
     }
@@ -1728,6 +1731,8 @@ pub enum ControlId {
     BtnSearchSiteAdd,
     BtnSearchSiteSave,
     BtnSearchSiteCancel,
+    ToggleSearchHistory,
+    BtnSearchHistoryClear,
     BtnCalendarToggleComposer,
     BtnCalendarCancelComposer,
     BtnCalendarFilter(u8),
@@ -3442,6 +3447,24 @@ impl SettingsWindow {
             ControlId::ToggleSearchOpenHint => {
                 cfg.search_open_hint = !cfg.search_open_hint;
                 logger::info("SETTINGS", &format!("Search open hint -> {}", cfg.search_open_hint));
+                SettingsAction::ConfigChanged
+            }
+            ControlId::ToggleSearchHistory => {
+                cfg.search_history_enabled = !cfg.search_history_enabled;
+                if !cfg.search_history_enabled {
+                    cfg.search_history.clear();
+                }
+                cfg.save();
+                logger::info(
+                    "SETTINGS",
+                    &format!("Search history -> {}", cfg.search_history_enabled),
+                );
+                SettingsAction::ConfigChanged
+            }
+            ControlId::BtnSearchHistoryClear => {
+                cfg.search_history.clear();
+                cfg.save();
+                logger::info("SETTINGS", "Search history cleared");
                 SettingsAction::ConfigChanged
             }
             ControlId::BtnSearchSiteAdd => {
@@ -9444,6 +9467,77 @@ impl SettingsWindow {
         }
 
         y = sites_top + card_h + 12.0;
+
+        // --- Search history card ---
+        let hist_card = Rect { x: cx, y, w: cw, h: row_h * 2.0 };
+        draw_card(&self.dc, hist_card, theme);
+        let h0 = Rect { x: cx, y, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            h0,
+            IconKind::Search,
+            "记录搜索历史",
+            "记录最近搜索过的内容，输入时按上下键翻看，Tab 补全",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            88.0,
+        );
+        let t_hist = Rect {
+            x: h0.x + h0.w - 78.0,
+            y: h0.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        self.zones.push(HitZone { id: ControlId::ToggleSearchHistory, rect: t_hist });
+        draw_toggle(
+            &self.dc,
+            t_hist,
+            cfg.search_history_enabled,
+            self.hovered == Some(ControlId::ToggleSearchHistory),
+            theme,
+        );
+        self.push_reset_btn(h0, ResetField::SearchHistoryEnabled, cfg, theme);
+
+        let h1 = Rect { x: cx, y: y + row_h, w: cw, h: row_h };
+        let hist_zh = format!("已记录 {} 条，清空后不可恢复", cfg.search_history.len());
+        let hist_en = format!(
+            "{} recorded · clearing cannot be undone",
+            cfg.search_history.len()
+        );
+        let hist_sub = crate::i18n::pick(&hist_zh, &hist_en);
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            h1,
+            IconKind::Reset,
+            "清空搜索历史",
+            hist_sub,
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            124.0,
+        );
+        let clear_btn = Rect {
+            x: h1.x + h1.w - 14.0 - 104.0,
+            y: h1.y + (row_h - 28.0) * 0.5,
+            w: 104.0,
+            h: 28.0,
+        };
+        self.zones.push(HitZone { id: ControlId::BtnSearchHistoryClear, rect: clear_btn });
+        draw_danger_button(
+            &self.dc,
+            &mut self.svg,
+            clear_btn,
+            IconKind::Close,
+            "清空历史",
+            self.hovered == Some(ControlId::BtnSearchHistoryClear),
+            theme,
+            &self.fmt_btn,
+        );
+
+        y += row_h * 2.0 + 12.0;
         self.render_widget_order_card(cx, y, cw, WidgetKind::Search, cfg, theme);
         let total_h = (y + 48.0) - card1.y;
         unsafe {
