@@ -46,6 +46,7 @@ use crate::clock::{
     ClockWidgetStyle, PomodoroPhase, TimerMode, WorldRegion, WORLD_CITY_CATALOG,
 };
 use crate::config::AppConfig;
+use crate::disk::{DiskExpandedStyle, DiskService, DiskSnapshot, DiskWidgetStyle, format_capacity};
 use crate::file_relay::{FileRelayCompactStyle, FileRelaySnapshot};
 use crate::gfx::{rgba, GpuContext};
 use crate::island::renderer::Rect;
@@ -70,10 +71,11 @@ pub enum WidgetKind {
     Clock,
     AiQuota,
     FileRelay,
+    Disk,
 }
 
 impl WidgetKind {
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 10;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Resource,
         Self::Network,
@@ -84,6 +86,7 @@ impl WidgetKind {
         Self::Clock,
         Self::AiQuota,
         Self::FileRelay,
+        Self::Disk,
     ];
     pub const DEFAULT_SIDEBAR_ORDER: [Self; Self::COUNT] = [
         Self::AiQuota,
@@ -93,6 +96,7 @@ impl WidgetKind {
         Self::Resource,
         Self::Network,
         Self::Battery,
+        Self::Disk,
         Self::FileRelay,
         Self::Clipboard,
     ];
@@ -114,6 +118,7 @@ impl WidgetKind {
             Self::Clock => 6,
             Self::AiQuota => 7,
             Self::FileRelay => 8,
+            Self::Disk => 9,
         }
     }
 
@@ -128,6 +133,7 @@ impl WidgetKind {
             Self::Clock => "时钟计时",
             Self::AiQuota => "Agent 监控",
             Self::FileRelay => "文件中转站",
+            Self::Disk => "磁盘空间",
         }
     }
 }
@@ -514,6 +520,7 @@ pub struct WidgetSnapshot {
     pub clock: ClockSnapshot,
     pub ai_quota: AiQuotaSnapshot,
     pub file_relay: FileRelaySnapshot,
+    pub disk: DiskSnapshot,
 }
 
 impl Default for WidgetSnapshot {
@@ -555,6 +562,7 @@ impl Default for WidgetSnapshot {
             clock: ClockSnapshot::default(),
             ai_quota: AiQuotaSnapshot::default(),
             file_relay: FileRelaySnapshot::default(),
+            disk: DiskSnapshot::default(),
         }
     }
 }
@@ -583,6 +591,7 @@ pub struct WidgetMonitor {
     clock_service: ClockService,
     clock_active_tab: ClockTab,
     ai_service: AiMonitorService,
+    disk_service: DiskService,
     primed: bool,
 }
 
@@ -612,6 +621,7 @@ impl WidgetMonitor {
             clock_service: ClockService::new(),
             clock_active_tab: ClockTab::WorldClock,
             ai_service: AiMonitorService::new(),
+            disk_service: DiskService::new(),
             primed: false,
         }
     }
@@ -770,6 +780,17 @@ impl WidgetMonitor {
             false
         };
 
+        let disk_changed = if cfg.disk_widget_enabled {
+            if self.disk_service.poll(false) {
+                self.snapshot.disk = self.disk_service.snapshot().clone();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
         if !want_cpu && !want_gpu && !want_ram && !want_net {
             self.last_sample_at = None;
             self.prev_cpu = None;
@@ -777,7 +798,7 @@ impl WidgetMonitor {
             self.clear_gpu_runtime(None);
             self.prev_net = None;
             self.primed = false;
-            return weather_changed || battery_changed || calendar_changed || clock_changed || ai_changed;
+            return weather_changed || battery_changed || calendar_changed || clock_changed || ai_changed || disk_changed;
         }
 
         let now = Instant::now();
@@ -808,7 +829,7 @@ impl WidgetMonitor {
         let interval_ms = if self.primed { 1000 } else { 250 };
         if let Some(last) = self.last_sample_at {
             if now.duration_since(last).as_millis() < interval_ms {
-                return weather_changed || battery_changed || calendar_changed || clock_changed || ai_changed;
+                return weather_changed || battery_changed || calendar_changed || clock_changed || ai_changed || disk_changed;
             }
         }
 
@@ -936,6 +957,7 @@ impl WidgetMonitor {
         }
 
         weather_changed
+            || disk_changed
             || res_expanded
             || net_expanded
             || first_tick
@@ -1789,6 +1811,7 @@ pub fn compute_widget_hit_rects(
         (WidgetKind::Clock, Rect::default()),
         (WidgetKind::AiQuota, Rect::default()),
         (WidgetKind::FileRelay, Rect::default()),
+        (WidgetKind::Disk, Rect::default()),
     ];
     let half_gap = WIDGET_ITEM_GAP * 0.5;
     for kind in WidgetKind::ALL {
@@ -1880,6 +1903,7 @@ pub fn is_widget_visible(cfg: &AppConfig, kind: WidgetKind) -> bool {
         WidgetKind::Clock => cfg.clock_widget_enabled,
         WidgetKind::AiQuota => cfg.ai_quota_widget_enabled,
         WidgetKind::FileRelay => cfg.file_relay_widget_enabled,
+        WidgetKind::Disk => cfg.disk_widget_enabled,
     }
 }
 
@@ -2102,6 +2126,16 @@ pub fn measure_widget_width(
             match cfg.file_relay_style {
                 FileRelayCompactStyle::IconCount => 46.0,
                 FileRelayCompactStyle::IconOnly => 24.0,
+            }
+        }
+        WidgetKind::Disk => {
+            if !cfg.disk_widget_enabled {
+                return 0.0;
+            }
+            match cfg.disk_style {
+                DiskWidgetStyle::DrivePercent => 58.0,
+                DiskWidgetStyle::FreeSpace => 72.0,
+                DiskWidgetStyle::IconOnly => 24.0,
             }
         }
     }
@@ -3190,6 +3224,43 @@ impl WidgetRenderer {
             }
         }
 
+        if is_widget_visible(cfg, WidgetKind::Disk) {
+            let label = snap.disk.compact_label(cfg.disk_style);
+            let sys_pct = snap
+                .disk
+                .system_drive()
+                .map(|d| d.used_percent as u64)
+                .unwrap_or(0);
+            let sys_free_mb = snap
+                .disk
+                .system_drive()
+                .map(|d| d.free_bytes / (1024 * 1024))
+                .unwrap_or(0);
+            let mut key = font_gen.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (cfg.disk_style as u64);
+            key = key.wrapping_mul(0x100000001B3) ^ fnv_str(&label);
+            key = key.wrapping_mul(0x100000001B3) ^ sys_pct;
+            key = key.wrapping_mul(0x100000001B3) ^ sys_free_mb;
+            key = key.wrapping_mul(0x100000001B3) ^ snap.disk.revision;
+            let idx = WidgetKind::Disk.index();
+            if self.compact_w_cache[idx].0 == key {
+                out[idx] = self.compact_w_cache[idx].1;
+            } else {
+                let w = match cfg.disk_style {
+                    DiskWidgetStyle::IconOnly => 24.0,
+                    DiskWidgetStyle::DrivePercent => {
+                        let tw = self.measure_text_width(&label, &self.fmt_single_lead, 120.0).ceil();
+                        (20.0 + tw + 3.0).clamp(40.0, 120.0)
+                    }
+                    DiskWidgetStyle::FreeSpace => {
+                        let tw = self.measure_text_width(&label, &self.fmt_single_lead, 160.0).ceil();
+                        (20.0 + tw + 3.0).clamp(48.0, 152.0)
+                    }
+                };
+                self.compact_w_cache[idx] = (key, w);
+                out[idx] = w;
+            }
+        }
+
         out
     }
 
@@ -3333,6 +3404,9 @@ impl WidgetRenderer {
                 }
                 WidgetKind::FileRelay => {
                     self.draw_file_relay_widget(dc, brush, cfg, &snap.file_relay, slot, is_dark, item_alpha);
+                }
+                WidgetKind::Disk => {
+                    self.draw_disk_widget(dc, brush, cfg, &snap.disk, slot, is_dark, item_alpha);
                 }
             }
         }
@@ -3491,6 +3565,11 @@ impl WidgetRenderer {
                     file_relay_layout,
                 );
             }
+            WidgetKind::Disk => {
+                self.draw_expanded_disk(
+                    dc, brush, cfg, &snap.disk, pill, is_dark, alpha,
+                );
+            }
         }
     }
 
@@ -3579,6 +3658,263 @@ impl WidgetRenderer {
                     brush,
                     if relay.items.is_empty() { muted } else { fg },
                 );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_disk_widget(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        brush: &ID2D1SolidColorBrush,
+        cfg: &AppConfig,
+        disk: &DiskSnapshot,
+        slot: Rect,
+        is_dark: bool,
+        alpha: f32,
+    ) {
+        let cy = slot.y + slot.h * 0.5;
+        let icon_rgb: u32 = if is_dark { 0xD4D9E2 } else { 0x363B45 };
+        let fg = primary_text_color(is_dark, alpha);
+        match cfg.disk_style {
+            DiskWidgetStyle::IconOnly => {
+                self.weather_svg.borrow_mut().draw(
+                    dc,
+                    crate::gfx::svg::IconKind::HardDrive,
+                    slot.x + slot.w * 0.5,
+                    cy,
+                    13.5,
+                    icon_rgb,
+                    0.94 * alpha,
+                );
+            }
+            _ => {
+                self.weather_svg.borrow_mut().draw(
+                    dc,
+                    crate::gfx::svg::IconKind::HardDrive,
+                    slot.x + 10.5,
+                    cy,
+                    13.5,
+                    icon_rgb,
+                    0.94 * alpha,
+                );
+                let label = disk.compact_label(cfg.disk_style);
+                if !label.is_empty() {
+                    let warn = disk
+                        .system_drive()
+                        .map(|d| d.used_percent >= 90)
+                        .unwrap_or(false);
+                    let col = if warn {
+                        rgba(0.97, 0.44, 0.44, 0.95 * alpha)
+                    } else {
+                        fg
+                    };
+                    self.draw_direct_text(
+                        dc,
+                        &label,
+                        &self.fmt_single_lead,
+                        Rect {
+                            x: slot.x + 20.0,
+                            y: single_line_y(cy),
+                            w: (slot.w - 22.0).max(16.0),
+                            h: SINGLE_LINE_H,
+                        },
+                        brush,
+                        col,
+                    );
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_expanded_disk(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        brush: &ID2D1SolidColorBrush,
+        cfg: &AppConfig,
+        disk: &DiskSnapshot,
+        pill: Rect,
+        is_dark: bool,
+        alpha: f32,
+    ) {
+        let text_pri = primary_text_color(is_dark, alpha);
+        let text_sec = secondary_text_color(is_dark, alpha);
+        let accent_rgb: [f32; 3] = if is_dark {
+            [0.38, 0.75, 0.97]
+        } else {
+            [0.01, 0.52, 0.78]
+        };
+        let acc_col = rgba(accent_rgb[0], accent_rgb[1], accent_rgb[2], 0.96 * alpha);
+        let pad_x = 14.0;
+        let inner_w = (pill.w - pad_x * 2.0).max(160.0);
+
+        let meta = match disk.system_drive() {
+            Some(d) => {
+                if crate::i18n::is_english() {
+                    format!(
+                        "{} {}% · {} free",
+                        d.label,
+                        d.used_percent,
+                        format_capacity(d.free_bytes)
+                    )
+                } else {
+                    format!(
+                        "{} {}% · 剩余 {}",
+                        d.label,
+                        d.used_percent,
+                        format_capacity(d.free_bytes)
+                    )
+                }
+            }
+            None => String::new(),
+        };
+        self.draw_card_header(dc, brush, pill, "磁盘", "空间", accent_rgb, &meta, is_dark, alpha);
+
+        let card_y = pill.y + 42.0;
+        let card_h = (pill.h - 42.0 - 14.0).max(56.0);
+        let shown: Vec<&crate::disk::DiskDriveInfo> = disk.drives.iter().take(3).collect();
+
+        if shown.is_empty() {
+            let hint = if crate::i18n::is_english() {
+                "No drives detected"
+            } else {
+                "未检测到可用磁盘"
+            };
+            self.draw_direct_text(
+                dc,
+                hint,
+                &self.fmt_exp_center,
+                Rect {
+                    x: pill.x + pad_x,
+                    y: card_y + card_h * 0.5 - 8.0,
+                    w: inner_w,
+                    h: 16.0,
+                },
+                brush,
+                text_sec,
+            );
+            return;
+        }
+
+        match cfg.disk_expanded_style {
+            DiskExpandedStyle::DriveList => {
+                let row_h = (card_h / shown.len() as f32).max(22.0);
+                for (i, d) in shown.iter().enumerate() {
+                    let y = card_y + i as f32 * row_h;
+                    self.draw_direct_text(
+                        dc,
+                        &d.label,
+                        &self.fmt_exp_sub,
+                        Rect { x: pill.x + pad_x, y: y + 1.0, w: 36.0, h: 13.0 },
+                        brush,
+                        acc_col,
+                    );
+                    let pct_s = format!("{}%", d.used_percent);
+                    self.draw_direct_text(
+                        dc,
+                        &pct_s,
+                        &self.fmt_exp_right_sub,
+                        Rect {
+                            x: pill.x + pad_x + inner_w - 44.0,
+                            y: y + 2.0,
+                            w: 44.0,
+                            h: 13.0,
+                        },
+                        brush,
+                        text_pri,
+                    );
+                    let detail = format!(
+                        "{} / {}",
+                        format_capacity(d.free_bytes),
+                        format_capacity(d.total_bytes)
+                    );
+                    self.draw_direct_text(
+                        dc,
+                        &detail,
+                        &self.fmt_exp_tiny_left,
+                        Rect {
+                            x: pill.x + pad_x + 38.0,
+                            y: y + 3.0,
+                            w: (inner_w - 92.0).max(24.0),
+                            h: 12.0,
+                        },
+                        brush,
+                        text_sec,
+                    );
+                    self.draw_luminous_hbar(
+                        dc,
+                        brush,
+                        Rect {
+                            x: pill.x + pad_x,
+                            y: y + row_h - 9.0,
+                            w: inner_w,
+                            h: 5.0,
+                        },
+                        d.used_percent as f32 / 100.0,
+                        accent_rgb,
+                        is_dark,
+                        alpha,
+                    );
+                }
+            }
+            DiskExpandedStyle::Cards => {
+                let gap = 8.0;
+                let n = shown.len() as f32;
+                let card_w = (inner_w - gap * (n - 1.0)) / n;
+                for (idx, d) in shown.iter().enumerate() {
+                    let cr = Rect {
+                        x: pill.x + pad_x + idx as f32 * (card_w + gap),
+                        y: card_y,
+                        w: card_w,
+                        h: card_h,
+                    };
+                    self.draw_luminous_bento_card(dc, brush, cr, 14.0, accent_rgb, is_dark, alpha);
+                    self.draw_direct_text(
+                        dc,
+                        &d.label,
+                        &self.fmt_exp_sub,
+                        Rect { x: cr.x + 10.0, y: cr.y + 7.0, w: 40.0, h: 13.0 },
+                        brush,
+                        acc_col,
+                    );
+                    let pct_s = format!("{}%", d.used_percent);
+                    self.draw_direct_text(
+                        dc,
+                        &pct_s,
+                        &self.fmt_exp_card_num,
+                        Rect { x: cr.x + 10.0, y: cr.y + 20.0, w: cr.w - 20.0, h: 24.0 },
+                        brush,
+                        text_pri,
+                    );
+                    let free_s = if crate::i18n::is_english() {
+                        format!("{} free", format_capacity(d.free_bytes))
+                    } else {
+                        format!("剩余 {}", format_capacity(d.free_bytes))
+                    };
+                    self.draw_direct_text(
+                        dc,
+                        &free_s,
+                        &self.fmt_exp_tiny_left,
+                        Rect { x: cr.x + 10.0, y: cr.y + 46.0, w: cr.w - 20.0, h: 12.0 },
+                        brush,
+                        text_sec,
+                    );
+                    self.draw_luminous_hbar(
+                        dc,
+                        brush,
+                        Rect {
+                            x: cr.x + 10.0,
+                            y: cr.y + cr.h - 13.0,
+                            w: (cr.w - 20.0).max(24.0),
+                            h: 6.0,
+                        },
+                        d.used_percent as f32 / 100.0,
+                        accent_rgb,
+                        is_dark,
+                        alpha,
+                    );
+                }
             }
         }
     }
@@ -11137,6 +11473,11 @@ fn compute_widget_cache_key(
         mix(&mut h, cfg.file_relay_style as u64);
         mix(&mut h, snap.file_relay.revision);
         mix(&mut h, snap.file_relay.items.len() as u64);
+    }
+    if cfg.disk_widget_enabled {
+        mix(&mut h, cfg.disk_style as u64);
+        mix(&mut h, snap.disk.revision);
+        mix(&mut h, snap.disk.drives.len() as u64);
     }
     for i in 0..WidgetKind::COUNT {
         mix(&mut h, (anim.slot_x[i] * 4.0).round() as i64 as u64);

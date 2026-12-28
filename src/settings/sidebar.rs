@@ -183,10 +183,11 @@ mod tests {
                 WidgetKind::Calendar,
                 WidgetKind::Clock,
                 WidgetKind::AiQuota,
+                WidgetKind::Disk,
                 WidgetKind::Resource
             ]
         );
-        assert_eq!(s.y[WidgetKind::Resource.index()], FEATURE_TOP + 6.0 * STEP);
+        assert_eq!(s.y[WidgetKind::Resource.index()], FEATURE_TOP + 7.0 * STEP);
         s.advance(1.0 / 60.0, None);
         assert!(s.y[WidgetKind::Network.index()] > FEATURE_TOP);
         s.finish();
@@ -246,6 +247,7 @@ mod tests {
                 WidgetKind::Resource,
                 WidgetKind::Network,
                 WidgetKind::Battery,
+                WidgetKind::Disk,
                 WidgetKind::FileRelay,
                 WidgetKind::Clipboard
             ]

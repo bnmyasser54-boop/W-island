@@ -3559,6 +3559,7 @@ impl IslandWindow {
                 crate::widgets::WidgetKind::Clock => cfg.clock_widget_enabled,
                 crate::widgets::WidgetKind::AiQuota => cfg.ai_quota_widget_enabled,
                 crate::widgets::WidgetKind::FileRelay => cfg.file_relay_widget_enabled,
+                crate::widgets::WidgetKind::Disk => cfg.disk_widget_enabled,
             };
             if side_mode || !enabled || !cfg.can_page_widget(wk) {
                 self.expanded_target = crate::widgets::ExpandedTarget::Base;

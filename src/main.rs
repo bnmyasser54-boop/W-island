@@ -6,6 +6,7 @@ mod audio;
 mod config;
 mod desktop;
 mod display;
+mod disk;
 mod drop;
 mod file_relay;
 mod gfx;

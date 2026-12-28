@@ -509,6 +509,22 @@ pub(super) const ITEMS: &[(SettingsTab, &str, &str)] = &[
         "关闭后拖出文件默认改为复制，保留原位置文件不动",
     ),
     (SettingsTab::WidgetFileRelay, "组件排序", "灵动岛组件显示顺序"),
+    (
+        SettingsTab::WidgetDisk,
+        "开启磁盘空间",
+        "显示各驱动器容量占用，展开可查看全部磁盘明细",
+    ),
+    (
+        SettingsTab::WidgetDisk,
+        "灵动岛显示样式",
+        "选择收起时在灵动岛上展示的磁盘形态",
+    ),
+    (
+        SettingsTab::WidgetDisk,
+        "展开态卡片布局",
+        "选择展开后磁盘面板的排版样式",
+    ),
+    (SettingsTab::WidgetDisk, "组件排序", "灵动岛组件显示顺序"),
 ];
 
 pub(super) fn visible(cfg: &crate::config::AppConfig, tab: SettingsTab, title: &str) -> bool {
@@ -575,6 +591,8 @@ pub(super) fn visible(cfg: &crate::config::AppConfig, tab: SettingsTab, title: &
         (SettingsTab::WidgetAiQuota, _) => cfg.ai_quota_widget_enabled,
         (SettingsTab::WidgetFileRelay, "开启文件中转站") => true,
         (SettingsTab::WidgetFileRelay, _) => cfg.file_relay_widget_enabled,
+        (SettingsTab::WidgetDisk, "开启磁盘空间") => true,
+        (SettingsTab::WidgetDisk, _) => cfg.disk_widget_enabled,
         _ => true,
     }
 }

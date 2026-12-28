@@ -109,6 +109,7 @@ pub enum SettingsTab {
     WidgetClock = 11,
     WidgetAiQuota = 12,
     WidgetFileRelay = 13,
+    WidgetDisk = 14,
 }
 
 const EXPAND_DELAY_PRESETS_MS: [u32; 8] = [0, 50, 100, 150, 200, 300, 500, 800];
@@ -173,6 +174,9 @@ pub enum DropdownKind {
     AiQuotaRefreshInterval,
     FileRelayExpandMode,
     FileRelayStyle,
+    DiskExpandMode,
+    DiskStyle,
+    DiskExpandedStyle,
     CalendarRepeat,
     CalendarDuration,
     ResourceGpu,
@@ -286,8 +290,11 @@ impl DropdownKind {
             | Self::CalendarExpandMode
             | Self::ClockExpandMode
             | Self::AiQuotaExpandMode
-            | Self::FileRelayExpandMode => &["可展开", "仅翻页", "不交互"],
+            | Self::FileRelayExpandMode
+            | Self::DiskExpandMode => &["可展开", "仅翻页", "不交互"],
             Self::FileRelayStyle => &["图标与数量", "极简图标"],
+            Self::DiskStyle => &["盘符与占用率", "剩余空间", "极简图标"],
+            Self::DiskExpandedStyle => &["驱动器列表", "卡片总览"],
             Self::AiQuotaStyle => &["简称双环与余量", "双环与余量", "简称与倒计时", "极简百分比"],
             Self::AiQuotaExpandedStyle => &["双窗详情", "多平台总览"],
             Self::AiQuotaRefreshInterval => &["每 30 秒", "每 1 分钟", "每 2 分钟", "每 5 分钟"],
@@ -495,6 +502,18 @@ impl DropdownKind {
                 crate::file_relay::FileRelayCompactStyle::IconCount => 0,
                 crate::file_relay::FileRelayCompactStyle::IconOnly => 1,
             },
+            Self::DiskExpandMode => WidgetExpandMode::ALL
+                .iter()
+                .position(|&m| m == cfg.disk_expand_mode)
+                .unwrap_or(0),
+            Self::DiskStyle => crate::disk::DiskWidgetStyle::ALL
+                .iter()
+                .position(|&x| x == cfg.disk_style)
+                .unwrap_or(0),
+            Self::DiskExpandedStyle => crate::disk::DiskExpandedStyle::ALL
+                .iter()
+                .position(|&x| x == cfg.disk_expanded_style)
+                .unwrap_or(0),
             Self::CalendarRepeat | Self::CalendarDuration | Self::ResourceGpu => 0,
         }
     }
@@ -936,6 +955,30 @@ impl DropdownKind {
                     return true;
                 }
             }
+            Self::DiskExpandMode => {
+                if let Some(&v) = WidgetExpandMode::ALL.get(idx) {
+                    if cfg.disk_expand_mode != v {
+                        cfg.disk_expand_mode = v;
+                        return true;
+                    }
+                }
+            }
+            Self::DiskStyle => {
+                if let Some(&v) = crate::disk::DiskWidgetStyle::ALL.get(idx) {
+                    if cfg.disk_style != v {
+                        cfg.disk_style = v;
+                        return true;
+                    }
+                }
+            }
+            Self::DiskExpandedStyle => {
+                if let Some(&v) = crate::disk::DiskExpandedStyle::ALL.get(idx) {
+                    if cfg.disk_expanded_style != v {
+                        cfg.disk_expanded_style = v;
+                        return true;
+                    }
+                }
+            }
             Self::Language => {
                 let v = match idx {
                     1 => AppLanguage::ZhCn,
@@ -1061,6 +1104,9 @@ pub enum ResetField {
     FileRelayWidgetEnabled,
     FileRelayStyle,
     FileRelayMoveOnDrag,
+    DiskWidgetEnabled,
+    DiskStyle,
+    DiskExpandedStyle,
 }
 
 impl ResetField {
@@ -1267,6 +1313,13 @@ impl ResetField {
             }
             Self::FileRelayStyle => cfg.file_relay_style != def.file_relay_style,
             Self::FileRelayMoveOnDrag => cfg.file_relay_move_on_drag != def.file_relay_move_on_drag,
+            Self::DiskWidgetEnabled => {
+                cfg.disk_widget_enabled != def.disk_widget_enabled
+                    || (cfg.widget_expand_enabled
+                        && cfg.disk_expand_mode != def.disk_expand_mode)
+            }
+            Self::DiskStyle => cfg.disk_style != def.disk_style,
+            Self::DiskExpandedStyle => cfg.disk_expanded_style != def.disk_expanded_style,
         }
     }
 
@@ -1482,6 +1535,12 @@ impl ResetField {
             }
             Self::FileRelayStyle => cfg.file_relay_style = def.file_relay_style,
             Self::FileRelayMoveOnDrag => cfg.file_relay_move_on_drag = def.file_relay_move_on_drag,
+            Self::DiskWidgetEnabled => {
+                cfg.set_widget_enabled(WidgetKind::Disk, def.disk_widget_enabled);
+                cfg.disk_expand_mode = def.disk_expand_mode;
+            }
+            Self::DiskStyle => cfg.disk_style = def.disk_style,
+            Self::DiskExpandedStyle => cfg.disk_expanded_style = def.disk_expanded_style,
         }
         true
     }
@@ -1575,6 +1634,7 @@ pub enum ControlId {
     ToggleAiQuotaWidget,
     ToggleFileRelayWidget,
     ToggleFileRelayMoveOnDrag,
+    ToggleDiskWidget,
     BtnCalendarToggleComposer,
     BtnCalendarCancelComposer,
     BtnCalendarFilter(u8),
@@ -2322,6 +2382,7 @@ impl SettingsWindow {
             Some(ControlId::Nav(SettingsTab::WidgetClock)) => Some(WidgetKind::Clock),
             Some(ControlId::Nav(SettingsTab::WidgetAiQuota)) => Some(WidgetKind::AiQuota),
             Some(ControlId::Nav(SettingsTab::WidgetFileRelay)) => Some(WidgetKind::FileRelay),
+            Some(ControlId::Nav(SettingsTab::WidgetDisk)) => Some(WidgetKind::Disk),
             _ => None,
         }
     }
@@ -3114,6 +3175,16 @@ impl SettingsWindow {
                 cfg.file_relay_move_on_drag = !cfg.file_relay_move_on_drag;
                 SettingsAction::ConfigChanged
             }
+            ControlId::ToggleDiskWidget => {
+                let next = !cfg.disk_widget_enabled;
+                cfg.set_widget_enabled(WidgetKind::Disk, next);
+                if !next {
+                    self.close_dropdown();
+                    self.scroll_y = 0.0;
+                }
+                logger::info("SETTINGS", &format!("Disk widget -> {}", next));
+                SettingsAction::ConfigChanged
+            }
             ControlId::BtnCalendarToggleComposer => {
                 self.cal_composer_open = !self.cal_composer_open;
                 self.cal_editing_id = None;
@@ -3513,7 +3584,8 @@ impl SettingsWindow {
                 | SettingsTab::WidgetCalendar
                 | SettingsTab::WidgetClock
                 | SettingsTab::WidgetAiQuota
-                | SettingsTab::WidgetFileRelay => {
+                | SettingsTab::WidgetFileRelay
+                | SettingsTab::WidgetDisk => {
                     let kind = match tab {
                         SettingsTab::WidgetResource => WidgetKind::Resource,
                         SettingsTab::WidgetNetwork => WidgetKind::Network,
@@ -3523,6 +3595,7 @@ impl SettingsWindow {
                         SettingsTab::WidgetCalendar => WidgetKind::Calendar,
                         SettingsTab::WidgetClock => WidgetKind::Clock,
                         SettingsTab::WidgetFileRelay => WidgetKind::FileRelay,
+                        SettingsTab::WidgetDisk => WidgetKind::Disk,
                         _ => WidgetKind::AiQuota,
                     };
                     5 + cfg.sidebar_order.iter().position(|k| *k == kind).unwrap_or(kind.index())
@@ -3541,7 +3614,7 @@ impl SettingsWindow {
             if r.y + r.h <= 48.0 || r.y >= SETTINGS_H_DIP - 10.0 { continue; }
             fill_rr(&self.dc, r, 6.0, if self.hovered == Some(ControlId::SearchResult(*index)) { theme.hover_bg } else { theme.card_bg });
             draw_text_s(&self.dc, title, &self.fmt_row_title, Rect { x: r.x + 12.0, y: r.y + 4.0, w: r.w - 24.0, h: 22.0 }, theme.text_primary);
-            let page = match tab { SettingsTab::General => "通用设置", SettingsTab::Appearance => "外观与材质", SettingsTab::Media => "媒体与待机", SettingsTab::Layout => "布局与交互", SettingsTab::About => "性能与关于", SettingsTab::WidgetResource => "资源监控", SettingsTab::WidgetNetwork => "网络监控", SettingsTab::WidgetWeather => "实时天气", SettingsTab::WidgetClipboard => "剪贴板", SettingsTab::WidgetBattery => "设备电量", SettingsTab::WidgetCalendar => "日历日程", SettingsTab::WidgetClock => "时钟计时", SettingsTab::WidgetAiQuota => "Agent 监控", SettingsTab::WidgetFileRelay => "文件中转站" };
+            let page = match tab { SettingsTab::General => "通用设置", SettingsTab::Appearance => "外观与材质", SettingsTab::Media => "媒体与待机", SettingsTab::Layout => "布局与交互", SettingsTab::About => "性能与关于", SettingsTab::WidgetResource => "资源监控", SettingsTab::WidgetNetwork => "网络监控", SettingsTab::WidgetWeather => "实时天气", SettingsTab::WidgetClipboard => "剪贴板", SettingsTab::WidgetBattery => "设备电量", SettingsTab::WidgetCalendar => "日历日程", SettingsTab::WidgetClock => "时钟计时", SettingsTab::WidgetAiQuota => "Agent 监控", SettingsTab::WidgetFileRelay => "文件中转站", SettingsTab::WidgetDisk => "磁盘空间" };
             draw_text_s(&self.dc, &format!("{} · {}", crate::i18n::tr(page), crate::i18n::tr(desc)), &self.fmt_row_sub, Rect { x: r.x + 12.0, y: r.y + 27.0, w: r.w - 24.0, h: 20.0 }, theme.text_muted);
             self.zones.push(HitZone { id: ControlId::SearchResult(*index), rect: Rect { y: r.y.max(48.0), h: (r.y+r.h).min(SETTINGS_H_DIP-10.0)-r.y.max(48.0), ..r } });
         }
@@ -3602,6 +3675,7 @@ impl SettingsWindow {
                 WidgetKind::Clock => (SettingsTab::WidgetClock, IconKind::Delay),
                 WidgetKind::AiQuota => (SettingsTab::WidgetAiQuota, IconKind::Sparkles),
                 WidgetKind::FileRelay => (SettingsTab::WidgetFileRelay, IconKind::Folder),
+                WidgetKind::Disk => (SettingsTab::WidgetDisk, IconKind::HardDrive),
             };
             let lifted = self.sidebar.floating == Some(kind) && self.sidebar.lift > 0.0;
             let nr = Rect { x: RAIL_ITEM_X, y: self.sidebar.y[kind.index()], w: RAIL_ITEM_W, h: sidebar::ROW_H };
@@ -3944,6 +4018,9 @@ impl SettingsWindow {
                 }
                 SettingsTab::WidgetFileRelay => {
                     self.render_file_relay_widget_tab(content_x, content_w, cfg, &theme);
+                }
+                SettingsTab::WidgetDisk => {
+                    self.render_disk_widget_tab(content_x, content_w, cfg, &theme);
                 }
             }
 
@@ -8295,6 +8372,108 @@ impl SettingsWindow {
 
         y += group_card.h + 12.0;
         self.render_widget_order_card(cx, y, cw, WidgetKind::FileRelay, cfg, theme);
+        self.max_scroll_y = 0.0;
+        self.scroll_y = 0.0;
+    }
+
+    fn render_disk_widget_tab(
+        &mut self,
+        cx: f32,
+        cw: f32,
+        cfg: &AppConfig,
+        theme: &Theme,
+    ) {
+        draw_text_s(
+            &self.dc,
+            "磁盘空间",
+            &self.fmt_page_title,
+            Rect { x: cx, y: 12.0, w: cw, h: 28.0 },
+            theme.text_primary,
+        );
+
+        let row_h = 56.0;
+        let card1 = Rect { x: cx, y: 52.0, w: cw, h: row_h };
+        draw_card(&self.dc, card1, theme);
+        let show_expand_dd = cfg.widget_expand_enabled && cfg.disk_widget_enabled;
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            card1,
+            IconKind::HardDrive,
+            "开启磁盘空间",
+            "显示各驱动器容量占用，展开可查看全部磁盘明细",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            if show_expand_dd { 174.0 } else { 88.0 },
+        );
+        let toggle = Rect {
+            x: card1.x + card1.w - 78.0,
+            y: card1.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        if show_expand_dd {
+            let w = self.dropdown_width(DropdownKind::DiskExpandMode, 140.0);
+            let dd_exp = Rect { x: toggle.x - 8.0 - w, y: card1.y + (row_h - 24.0) * 0.5, w, h: 24.0 };
+            self.draw_inline_dropdown(
+                dd_exp,
+                DropdownKind::DiskExpandMode,
+                cfg.disk_expand_mode.label_zh(),
+                None,
+                theme,
+            );
+        }
+        self.zones.push(HitZone { id: ControlId::ToggleDiskWidget, rect: toggle });
+        draw_toggle(
+            &self.dc,
+            toggle,
+            cfg.disk_widget_enabled,
+            self.hovered == Some(ControlId::ToggleDiskWidget),
+            theme,
+        );
+        self.push_reset_btn(card1, ResetField::DiskWidgetEnabled, cfg, theme);
+
+        if !cfg.disk_widget_enabled {
+            self.max_scroll_y = 0.0;
+            self.scroll_y = 0.0;
+            return;
+        }
+
+        let mut y = card1.y + card1.h + 12.0;
+        let group_card = Rect { x: cx, y, w: cw, h: row_h * 2.0 };
+        draw_card(&self.dc, group_card, theme);
+
+        let r0 = Rect { x: cx, y, w: cw, h: row_h };
+        self.draw_dropdown_row(
+            r0,
+            IconKind::Style,
+            "灵动岛显示样式",
+            "选择收起时在灵动岛上展示的磁盘形态",
+            DropdownKind::DiskStyle,
+            cfg.disk_style.label_zh(),
+            Some(ResetField::DiskStyle),
+            None,
+            cfg,
+            theme,
+        );
+
+        let r1 = Rect { x: cx, y: y + row_h, w: cw, h: row_h };
+        self.draw_dropdown_row(
+            r1,
+            IconKind::WidgetExpand,
+            "展开态卡片布局",
+            "选择展开后磁盘面板的排版样式",
+            DropdownKind::DiskExpandedStyle,
+            cfg.disk_expanded_style.label_zh(),
+            Some(ResetField::DiskExpandedStyle),
+            None,
+            cfg,
+            theme,
+        );
+
+        y += group_card.h + 12.0;
+        self.render_widget_order_card(cx, y, cw, WidgetKind::Disk, cfg, theme);
         self.max_scroll_y = 0.0;
         self.scroll_y = 0.0;
     }
