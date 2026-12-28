@@ -9523,8 +9523,24 @@ impl SettingsWindow {
             theme.text_primary,
         );
 
+        let clip_top = 48.0;
+        let clip_bottom = SETTINGS_H_DIP - 10.0;
+        let clip_h = clip_bottom - clip_top;
+        let sy = self.scroll_y;
         let row_h = 56.0;
-        let card1 = Rect { x: cx, y: 52.0, w: cw, h: row_h };
+        let card1 = Rect { x: cx, y: 52.0 - sy, w: cw, h: row_h };
+        unsafe {
+            self.dc.PushAxisAlignedClip(
+                &Rect { x: cx - 2.0, y: clip_top, w: cw + 4.0, h: clip_h }.d2d(),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+        }
+        let clip_zone = |zones: &mut Vec<HitZone>, id: ControlId, rect: Rect| {
+            if let Some(cr) = clip_rect_y(rect, clip_top, clip_bottom) {
+                zones.push(HitZone { id, rect: cr });
+            }
+        };
+
         draw_card(&self.dc, card1, theme);
         let show_expand_dd = cfg.widget_expand_enabled && cfg.prayer_widget_enabled;
         draw_setting_row_header(
@@ -9557,11 +9573,11 @@ impl SettingsWindow {
                 dd_exp,
                 DropdownKind::PrayerExpandMode,
                 cfg.prayer_expand_mode.label_zh(),
-                None,
+                Some((clip_top, SETTINGS_H_DIP)),
                 theme,
             );
         }
-        self.zones.push(HitZone { id: ControlId::TogglePrayerWidget, rect: toggle });
+        clip_zone(&mut self.zones, ControlId::TogglePrayerWidget, toggle);
         draw_toggle(
             &self.dc,
             toggle,
@@ -9569,15 +9585,19 @@ impl SettingsWindow {
             self.hovered == Some(ControlId::TogglePrayerWidget),
             theme,
         );
-        self.push_reset_btn(card1, ResetField::PrayerWidgetEnabled, cfg, theme);
+        self.push_reset_btn_clipped(card1, ResetField::PrayerWidgetEnabled, cfg, theme, clip_top);
 
         if !cfg.prayer_widget_enabled {
+            unsafe {
+                self.dc.PopAxisAlignedClip();
+            }
             self.max_scroll_y = 0.0;
             self.scroll_y = 0.0;
             return;
         }
 
         let mut y = card1.y + card1.h + 12.0;
+        let dd_clip = Some((clip_top, clip_bottom));
 
         // --- city, method, Asr shadow
         let g1 = Rect { x: cx, y, w: cw, h: row_h * 3.0 };
@@ -9591,7 +9611,7 @@ impl SettingsWindow {
             DropdownKind::PrayerCity,
             DropdownKind::PrayerCity.options()[DropdownKind::PrayerCity.selected_index(cfg)],
             Some(ResetField::PrayerCity),
-            None,
+            dd_clip,
             cfg,
             theme,
         );
@@ -9604,7 +9624,7 @@ impl SettingsWindow {
             DropdownKind::PrayerMethod,
             DropdownKind::PrayerMethod.options()[DropdownKind::PrayerMethod.selected_index(cfg)],
             Some(ResetField::PrayerMethod),
-            None,
+            dd_clip,
             cfg,
             theme,
         );
@@ -9622,7 +9642,7 @@ impl SettingsWindow {
             88.0,
         );
         let tg2 = Rect { x: r2.x + r2.w - 78.0, y: r2.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
-        self.zones.push(HitZone { id: ControlId::TogglePrayerAsrHanafi, rect: tg2 });
+        clip_zone(&mut self.zones, ControlId::TogglePrayerAsrHanafi, tg2);
         draw_toggle(
             &self.dc,
             tg2,
@@ -9630,7 +9650,7 @@ impl SettingsWindow {
             self.hovered == Some(ControlId::TogglePrayerAsrHanafi),
             theme,
         );
-        self.push_reset_btn(r2, ResetField::PrayerAsrHanafi, cfg, theme);
+        self.push_reset_btn_clipped(r2, ResetField::PrayerAsrHanafi, cfg, theme, clip_top);
         y += g1.h + 12.0;
 
         // --- names language, display mode, icon
@@ -9650,7 +9670,7 @@ impl SettingsWindow {
             88.0,
         );
         let tg3 = Rect { x: r3.x + r3.w - 78.0, y: r3.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
-        self.zones.push(HitZone { id: ControlId::TogglePrayerNamesEnglish, rect: tg3 });
+        clip_zone(&mut self.zones, ControlId::TogglePrayerNamesEnglish, tg3);
         draw_toggle(
             &self.dc,
             tg3,
@@ -9658,7 +9678,7 @@ impl SettingsWindow {
             self.hovered == Some(ControlId::TogglePrayerNamesEnglish),
             theme,
         );
-        self.push_reset_btn(r3, ResetField::PrayerNamesEnglish, cfg, theme);
+        self.push_reset_btn_clipped(r3, ResetField::PrayerNamesEnglish, cfg, theme, clip_top);
 
         let r4 = Rect { x: cx, y: g2.y + row_h, w: cw, h: row_h };
         self.draw_dropdown_row(
@@ -9669,7 +9689,7 @@ impl SettingsWindow {
             DropdownKind::PrayerDisplayMode,
             DropdownKind::PrayerDisplayMode.options()[DropdownKind::PrayerDisplayMode.selected_index(cfg)],
             Some(ResetField::PrayerDisplayMode),
-            None,
+            dd_clip,
             cfg,
             theme,
         );
@@ -9688,7 +9708,7 @@ impl SettingsWindow {
             88.0,
         );
         let tg5 = Rect { x: r5.x + r5.w - 78.0, y: r5.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
-        self.zones.push(HitZone { id: ControlId::TogglePrayerShowIcon, rect: tg5 });
+        clip_zone(&mut self.zones, ControlId::TogglePrayerShowIcon, tg5);
         draw_toggle(
             &self.dc,
             tg5,
@@ -9696,7 +9716,7 @@ impl SettingsWindow {
             self.hovered == Some(ControlId::TogglePrayerShowIcon),
             theme,
         );
-        self.push_reset_btn(r5, ResetField::PrayerShowIcon, cfg, theme);
+        self.push_reset_btn_clipped(r5, ResetField::PrayerShowIcon, cfg, theme, clip_top);
         y += g2.h + 12.0;
 
         // --- reminders
@@ -9716,7 +9736,7 @@ impl SettingsWindow {
             88.0,
         );
         let tg6 = Rect { x: r6.x + r6.w - 78.0, y: r6.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
-        self.zones.push(HitZone { id: ControlId::TogglePrayerNotify, rect: tg6 });
+        clip_zone(&mut self.zones, ControlId::TogglePrayerNotify, tg6);
         draw_toggle(
             &self.dc,
             tg6,
@@ -9724,7 +9744,7 @@ impl SettingsWindow {
             self.hovered == Some(ControlId::TogglePrayerNotify),
             theme,
         );
-        self.push_reset_btn(r6, ResetField::PrayerNotify, cfg, theme);
+        self.push_reset_btn_clipped(r6, ResetField::PrayerNotify, cfg, theme, clip_top);
 
         let r7 = Rect { x: cx, y: g3.y + row_h, w: cw, h: row_h };
         self.draw_dropdown_row(
@@ -9735,7 +9755,7 @@ impl SettingsWindow {
             DropdownKind::PrayerAlertStyle,
             DropdownKind::PrayerAlertStyle.options()[DropdownKind::PrayerAlertStyle.selected_index(cfg)],
             Some(ResetField::PrayerAlertStyle),
-            None,
+            dd_clip,
             cfg,
             theme,
         );
@@ -9785,7 +9805,7 @@ impl SettingsWindow {
                 let tg = Rect { x: row.x + row.w - 78.0, y: row.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
                 let on = cfg.prayer_reminders.contains(&mins);
                 let id = ControlId::TogglePrayerReminder(i);
-                self.zones.push(HitZone { id, rect: tg });
+                clip_zone(&mut self.zones, id, tg);
                 draw_toggle(&self.dc, tg, on, self.hovered == Some(id), theme);
             }
             y += g4.h + 12.0;
@@ -9807,7 +9827,7 @@ impl SettingsWindow {
                 88.0,
             );
             let tg_s0 = Rect { x: s0.x + s0.w - 78.0, y: s0.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
-            self.zones.push(HitZone { id: ControlId::TogglePrayerSound, rect: tg_s0 });
+            clip_zone(&mut self.zones, ControlId::TogglePrayerSound, tg_s0);
             draw_toggle(
                 &self.dc,
                 tg_s0,
@@ -9815,7 +9835,7 @@ impl SettingsWindow {
                 self.hovered == Some(ControlId::TogglePrayerSound),
                 theme,
             );
-            self.push_reset_btn(s0, ResetField::PrayerSound, cfg, theme);
+            self.push_reset_btn_clipped(s0, ResetField::PrayerSound, cfg, theme, clip_top);
 
             let s1 = Rect { x: cx, y: g5.y + row_h, w: cw, h: row_h };
             self.draw_dropdown_row(
@@ -9826,7 +9846,7 @@ impl SettingsWindow {
                 DropdownKind::PrayerSound,
                 DropdownKind::PrayerSound.options()[DropdownKind::PrayerSound.selected_index(cfg)],
                 Some(ResetField::PrayerRingtone),
-                None,
+                dd_clip,
                 cfg,
                 theme,
             );
@@ -9839,7 +9859,7 @@ impl SettingsWindow {
                 DropdownKind::PrayerVolume,
                 DropdownKind::PrayerVolume.options()[DropdownKind::PrayerVolume.selected_index(cfg)],
                 Some(ResetField::PrayerVolume),
-                None,
+                dd_clip,
                 cfg,
                 theme,
             );
@@ -9867,7 +9887,7 @@ impl SettingsWindow {
             w: 96.0,
             h: 28.0,
         };
-        self.zones.push(HitZone { id: ControlId::BtnPrayerTest, rect: btn });
+        clip_zone(&mut self.zones, ControlId::BtnPrayerTest, btn);
         draw_action_button(
             &self.dc,
             &mut self.svg,
@@ -9882,7 +9902,13 @@ impl SettingsWindow {
         y += test_card.h + 12.0;
 
         self.render_widget_order_card(cx, y, cw, WidgetKind::Prayer, cfg, theme);
-        self.max_scroll_y = (y + 48.0 + 24.0 - SETTINGS_H_DIP + 8.0).max(0.0);
+        y += 48.0;
+
+        unsafe {
+            self.dc.PopAxisAlignedClip();
+        }
+        self.max_scroll_y = (y - (SETTINGS_H_DIP - 20.0)).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
     }
 
     fn render_disk_widget_tab(

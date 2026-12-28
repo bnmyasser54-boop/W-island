@@ -23,7 +23,10 @@ pub(super) struct Sidebar {
 
 /// Row spacing for `count` widget rows that fits above the window's bottom.
 fn feature_step(count: usize) -> f32 {
-    let avail = super::SETTINGS_H_DIP - FEATURE_TOP - ROW_H - 8.0;
+    // The rail's bottom edge is RAIL_INSET above the window bottom; keep a
+    // margin so the last row (and its hover pill) is never cut off.
+    let rail_bottom = super::SETTINGS_H_DIP - 12.0;
+    let avail = rail_bottom - 14.0 - FEATURE_TOP - ROW_H;
     if count <= 1 {
         STEP
     } else {
