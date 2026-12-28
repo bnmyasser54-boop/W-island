@@ -110,6 +110,34 @@ impl PrayerAlertStyle {
     }
 }
 
+/// How fast the strip's alternate display swaps the time and the time left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum PrayerAltSpeed {
+    #[default]
+    Fast,
+    Medium,
+    Slow,
+}
+
+impl PrayerAltSpeed {
+    pub const ALL: [Self; 3] = [Self::Fast, Self::Medium, Self::Slow];
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Fast => "快",
+            Self::Medium => "中",
+            Self::Slow => "慢",
+        }
+    }
+    /// How much the 7-second cycle is stretched.
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Fast => 1.0,
+            Self::Medium => 2.0,
+            Self::Slow => 3.0,
+        }
+    }
+}
+
 /// Minutes before the prayer that can be picked as reminders.
 pub const REMINDER_PRESETS: [u32; 6] = [30, 20, 15, 10, 5, 1];
 

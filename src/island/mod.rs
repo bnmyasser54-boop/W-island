@@ -5051,7 +5051,7 @@ impl IslandWindow {
             && cfg.prayer_widget_enabled
             && cfg.prayer_display_mode == crate::prayer::PrayerDisplayMode::Alternate
             && self.motion_enabled
-            && crate::widgets::prayer_alt_transitioning();
+            && crate::widgets::prayer_alt_transitioning(cfg.prayer_alternate_speed);
         let prayer_anim = prayer_card_active || prayer_strip_active;
         let fast_animating = morph_active
             || prayer_anim

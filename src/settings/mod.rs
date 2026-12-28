@@ -202,6 +202,7 @@ pub enum DropdownKind {
     PrayerMethod,
     PrayerExpandMode,
     PrayerDisplayMode,
+    PrayerAlternateSpeed,
     PrayerAlertStyle,
     PrayerSound,
     PrayerVolume,
@@ -275,6 +276,7 @@ impl DropdownKind {
             ],
             Self::PrayerExpandMode => &["可展开", "仅翻页", "不交互"],
             Self::PrayerDisplayMode => &["礼拜时间", "剩余时间", "交替显示"],
+            Self::PrayerAlternateSpeed => &["快", "中", "慢"],
             Self::PrayerAlertStyle => &["经典", "彗星边框", "光晕", "小雨提醒"],
             Self::PrayerSound => &crate::clock::AlarmRingtone::NOTIFY_LABELS_ZH,
             Self::PrayerVolume => &["10%", "25%", "50%", "75%", "100%"],
@@ -474,6 +476,10 @@ impl DropdownKind {
             Self::PrayerDisplayMode => crate::prayer::PrayerDisplayMode::ALL
                 .iter()
                 .position(|&m| m == cfg.prayer_display_mode)
+                .unwrap_or(0),
+            Self::PrayerAlternateSpeed => crate::prayer::PrayerAltSpeed::ALL
+                .iter()
+                .position(|&m| m == cfg.prayer_alternate_speed)
                 .unwrap_or(0),
             Self::PrayerAlertStyle => crate::prayer::PrayerAlertStyle::ALL
                 .iter()
@@ -851,6 +857,14 @@ impl DropdownKind {
                 if let Some(&v) = crate::prayer::PrayerDisplayMode::ALL.get(idx) {
                     if cfg.prayer_display_mode != v {
                         cfg.prayer_display_mode = v;
+                        return true;
+                    }
+                }
+            }
+            Self::PrayerAlternateSpeed => {
+                if let Some(&v) = crate::prayer::PrayerAltSpeed::ALL.get(idx) {
+                    if cfg.prayer_alternate_speed != v {
+                        cfg.prayer_alternate_speed = v;
                         return true;
                     }
                 }
@@ -1334,6 +1348,7 @@ pub enum ResetField {
     PrayerAlertStyle,
     PrayerPhraseEnglish,
     PrayerDisplayMode,
+    PrayerAlternateSpeed,
 }
 
 impl ResetField {
@@ -1455,6 +1470,7 @@ impl ResetField {
             Self::PrayerAlertStyle => cfg.prayer_alert_style != def.prayer_alert_style,
             Self::PrayerPhraseEnglish => cfg.prayer_phrase_english != def.prayer_phrase_english,
             Self::PrayerDisplayMode => cfg.prayer_display_mode != def.prayer_display_mode,
+            Self::PrayerAlternateSpeed => cfg.prayer_alternate_speed != def.prayer_alternate_speed,
             Self::ExpandTrigger => {
                 cfg.expand_trigger != def.expand_trigger || cfg.expand_delay_ms != def.expand_delay_ms
             }
@@ -1721,6 +1737,7 @@ impl ResetField {
             Self::PrayerAlertStyle => cfg.prayer_alert_style = def.prayer_alert_style,
             Self::PrayerPhraseEnglish => cfg.prayer_phrase_english = def.prayer_phrase_english,
             Self::PrayerDisplayMode => cfg.prayer_display_mode = def.prayer_display_mode,
+            Self::PrayerAlternateSpeed => cfg.prayer_alternate_speed = def.prayer_alternate_speed,
             Self::ExpandTrigger => {
                 cfg.expand_trigger = def.expand_trigger;
                 cfg.expand_delay_ms = def.expand_delay_ms;
@@ -9927,8 +9944,9 @@ impl SettingsWindow {
         self.push_reset_btn_clipped(r2, ResetField::PrayerAsrHanafi, cfg, theme, clip_top);
         y += g1.h + 12.0;
 
-        // --- names language, display mode, icon
-        let g2 = Rect { x: cx, y, w: cw, h: row_h * 2.0 };
+        // --- names language, display mode, alternate speed
+        let alt_speed_row = cfg.prayer_display_mode == crate::prayer::PrayerDisplayMode::Alternate;
+        let g2 = Rect { x: cx, y, w: cw, h: row_h * if alt_speed_row { 3.0 } else { 2.0 } };
         draw_card(&self.dc, g2, theme);
         let r3 = Rect { x: cx, y: g2.y, w: cw, h: row_h };
         draw_setting_row_header(
@@ -9967,6 +9985,22 @@ impl SettingsWindow {
             cfg,
             theme,
         );
+
+        if alt_speed_row {
+            let r4b = Rect { x: cx, y: g2.y + row_h * 2.0, w: cw, h: row_h };
+            self.draw_dropdown_row(
+                r4b,
+                IconKind::Motion,
+                "切换速度",
+                "灵动岛上时间与剩余时间轮流显示的节奏",
+                DropdownKind::PrayerAlternateSpeed,
+                DropdownKind::PrayerAlternateSpeed.options()[DropdownKind::PrayerAlternateSpeed.selected_index(cfg)],
+                Some(ResetField::PrayerAlternateSpeed),
+                dd_clip,
+                cfg,
+                theme,
+            );
+        }
 
         y += g2.h + 12.0;
 

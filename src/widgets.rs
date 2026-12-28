@@ -3255,17 +3255,9 @@ impl WidgetRenderer {
                 match cfg.prayer_display_mode {
                     crate::prayer::PrayerDisplayMode::Time => (time_text, String::new()),
                     crate::prayer::PrayerDisplayMode::Remaining => (rem_text, String::new()),
-                    // Alternate shows one text at a time, so the strip is only
-                    // as wide as the one on screen: no empty half left over
-                    // from the other one.
-                    crate::prayer::PrayerDisplayMode::Alternate => {
-                        let (show_b, _) = prayer_alt_state(unix_millis());
-                        if show_b {
-                            (rem_after, String::new())
-                        } else {
-                            (time_text, String::new())
-                        }
-                    }
+                    // Both texts are about the same width, so the strip keeps
+                    // one size and simply swaps the words.
+                    crate::prayer::PrayerDisplayMode::Alternate => (time_text, rem_after),
                 }
             } else {
                 (String::from("礼拜时间"), String::new())
@@ -4591,7 +4583,7 @@ impl WidgetRenderer {
                 self.draw_prayer_strip_text(dc, brush, cfg, &rem_text, base, fg);
             }
             crate::prayer::PrayerDisplayMode::Alternate => {
-                let (show_b, p) = prayer_alt_state(unix_millis());
+                let (show_b, p) = prayer_alt_state(unix_millis(), cfg.prayer_alternate_speed);
                 let cur = if show_b { &rem_after } else { &time_text };
                 let other = if show_b { &time_text } else { &rem_after };
                 if p >= 0.999 {
@@ -4813,36 +4805,29 @@ impl WidgetRenderer {
             brush,
             ink,
         );
+        // The city stops short of the settings button in the corner.
         self.draw_direct_text(
             dc,
             &prayer.city,
             &self.fmt_exp_right_sub,
-            Rect { x: pill.x + pad_x + inner_w * 0.5, y: pill.y + 10.0, w: inner_w * 0.5, h: 13.0 },
+            Rect {
+                x: pill.x + pad_x + inner_w * 0.4,
+                y: pill.y + 10.0,
+                w: inner_w * 0.6 - 26.0,
+                h: 13.0,
+            },
             brush,
             ink_dim,
         );
 
-        // The next prayer: its name, its time and the countdown.
+        // The next prayer's name on the left, and how long is left in the
+        // middle (its time is already in the row below).
         let next_name = crate::prayer::row_name(prayer.next_row, cfg.prayer_names_english);
         self.draw_direct_text(
             dc,
             next_name,
             &self.fmt_exp_card_num,
-            Rect { x: pill.x + pad_x, y: pill.y + 26.0, w: inner_w * 0.55, h: 24.0 },
-            brush,
-            ink,
-        );
-        let next_time = prayer.labels[prayer.next_row].clone();
-        self.draw_direct_text(
-            dc,
-            &next_time,
-            &self.fmt_exp_card_num,
-            Rect {
-                x: pill.x + pad_x + inner_w * 0.45,
-                y: pill.y + 26.0,
-                w: inner_w * 0.55,
-                h: 24.0,
-            },
+            Rect { x: pill.x + pad_x, y: pill.y + 26.0, w: inner_w * 0.34, h: 24.0 },
             brush,
             ink,
         );
@@ -4851,18 +4836,15 @@ impl WidgetRenderer {
         } else {
             format!("{:02}:{:02}", secs / 60, secs % 60)
         };
-        let cd_text = if crate::i18n::is_english() {
-            format!("in {}", cd)
-        } else {
-            format!("还有 {}", cd)
-        };
+        let cd_w = self.measure_text_width(&cd, &self.fmt_exp_card_num, 220.0).ceil();
+        let cd_x = (pill.x + (pill.w - cd_w) * 0.5).max(pill.x + pad_x + inner_w * 0.34);
         self.draw_direct_text(
             dc,
-            &cd_text,
-            &self.fmt_exp_tiny_left,
-            Rect { x: pill.x + pad_x, y: pill.y + 50.0, w: inner_w * 0.5, h: 12.0 },
+            &cd,
+            &self.fmt_exp_card_num,
+            Rect { x: cd_x, y: pill.y + 26.0, w: cd_w + 4.0, h: 24.0 },
             brush,
-            ink_dim,
+            ink,
         );
 
         // The six rows along the bottom; the next one glows.
@@ -4928,32 +4910,116 @@ impl WidgetRenderer {
             );
         }
 
-        // How far the current prayer's window has come.
-        let cur = prayer.times[prayer.current_row];
-        let nxt = if prayer.next_row == 0 {
-            prayer.times[0] + 1440.0
-        } else {
-            prayer.times[prayer.next_row]
+        // The day's timeline above the rows: dots light up as their prayer
+        // passes and the stretch already walked glows.
+        self.draw_prayer_timeline(dc, brush, prayer, pill, pad_x, inner_w, ink, alpha, now_day, anim_time);
+    }
+
+    /// The day's timeline across the bottom of the prayer card: one dot per
+    /// prayer, the part of the day already walked glows, each dot lights up
+    /// once its prayer has come, and a bright marker shows where "now" is.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_prayer_timeline(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        brush: &ID2D1SolidColorBrush,
+        prayer: &crate::prayer::PrayerSnapshot,
+        pill: Rect,
+        pad_x: f32,
+        inner_w: f32,
+        ink: D2D1_COLOR_F,
+        alpha: f32,
+        now_day: f32,
+        anim_time: f32,
+    ) {
+        let y = pill.y + pill.h - 48.0;
+        let left = pill.x + pad_x;
+        let col_w = inner_w / crate::prayer::PRAYER_ROWS as f32;
+        let dot_x = |row: usize| left + col_w * (row as f32 + 0.5);
+
+        let mut passed_last: Option<usize> = None;
+        for row in 0..crate::prayer::PRAYER_ROWS {
+            if prayer.times[row] <= now_day {
+                passed_last = Some(row);
+            }
+        }
+        let x_now = match passed_last {
+            None => left,
+            Some(r) if r + 1 >= crate::prayer::PRAYER_ROWS => left + inner_w,
+            Some(r) => {
+                let t0 = prayer.times[r];
+                let t1 = prayer.times[r + 1].max(t0 + 1.0);
+                let f = ((now_day - t0) / (t1 - t0)).clamp(0.0, 1.0);
+                dot_x(r) + (dot_x(r + 1) - dot_x(r)) * f
+            }
         };
-        let frac = if nxt > cur {
-            ((now_min - cur) / (nxt - cur)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        self.draw_luminous_hbar(
-            dc,
-            brush,
-            Rect {
-                x: pill.x + pad_x,
-                y: pill.y + pill.h - 8.0,
-                w: inner_w,
-                h: 4.0,
-            },
-            frac,
-            [(top[0] + 1.0) * 0.5, (top[1] + 1.0) * 0.5, (top[2] + 1.0) * 0.5],
-            is_dark,
-            alpha,
-        );
+
+        unsafe {
+            // The track.
+            brush.SetColor(&rgba(ink.r, ink.g, ink.b, 0.16 * alpha));
+            dc.DrawLine(
+                D2D_POINT_2F { x: left, y },
+                D2D_POINT_2F { x: left + inner_w, y },
+                brush,
+                1.2,
+                self.round_stroke.as_ref(),
+            );
+            // The stretch already walked, lit.
+            if x_now > left + 0.5 {
+                for (w, a) in [(4.0f32, 0.10f32), (2.4, 0.20), (1.4, 0.85)] {
+                    brush.SetColor(&rgba(ink.r, ink.g, ink.b, a * alpha));
+                    dc.DrawLine(
+                        D2D_POINT_2F { x: left, y },
+                        D2D_POINT_2F { x: x_now, y },
+                        brush,
+                        w,
+                        self.round_stroke.as_ref(),
+                    );
+                }
+            }
+            // A dot per prayer: filled once its time has come, a ring before.
+            for row in 0..crate::prayer::PRAYER_ROWS {
+                let x = dot_x(row);
+                let past = prayer.times[row] <= now_day;
+                if past {
+                    let r = if row == prayer.next_row { 3.2 } else { 2.6 };
+                    brush.SetColor(&rgba(ink.r, ink.g, ink.b, 0.95 * alpha));
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x, y },
+                            radiusX: r,
+                            radiusY: r,
+                        },
+                        brush,
+                    );
+                } else {
+                    brush.SetColor(&rgba(ink.r, ink.g, ink.b, 0.36 * alpha));
+                    dc.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x, y },
+                            radiusX: 2.4,
+                            radiusY: 2.4,
+                        },
+                        brush,
+                        1.2,
+                        self.round_stroke.as_ref(),
+                    );
+                }
+            }
+            // The marker for "now".
+            let pulse = 0.5 + 0.5 * (anim_time * 2.4).sin();
+            for (r, a) in [(8.0f32, 0.10 + 0.06 * pulse), (4.2, 0.30), (2.8, 0.95)] {
+                brush.SetColor(&rgba(ink.r, ink.g, ink.b, a * alpha));
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: x_now, y },
+                        radiusX: r,
+                        radiusY: r,
+                    },
+                    brush,
+                );
+            }
+        }
     }
 
     /// The prayer card's sky: stars while it is dark, and a thin arc that
@@ -4977,7 +5043,7 @@ impl WidgetRenderer {
         let maghrib = prayer.times[4];
         let day_len = (maghrib - sunrise).max(1.0);
         let left = pill.x + pad_x;
-        let horizon_y = pill.y + pill.h - 44.0;
+        let horizon_y = pill.y + pill.h - 48.0;
         let amp = 26.0;
         let x_of = |t: f32| left + (t.clamp(0.0, 1440.0) / 1440.0) * inner_w;
         let night = now_min < sunrise || now_min > maghrib;
@@ -5006,15 +5072,7 @@ impl WidgetRenderer {
                 }
             }
 
-            // The day's horizon, then the sun's arc above it.
-            brush.SetColor(&rgba(ink.r, ink.g, ink.b, 0.15 * alpha));
-            dc.DrawLine(
-                D2D_POINT_2F { x: left, y: horizon_y },
-                D2D_POINT_2F { x: left + inner_w, y: horizon_y },
-                brush,
-                1.0,
-                self.round_stroke.as_ref(),
-            );
+            // The sun's arc over the day (the timeline below is its horizon).
             const STEPS: usize = 40;
             let mut prev: Option<D2D_POINT_2F> = None;
             for i in 0..=STEPS {
@@ -5034,23 +5092,7 @@ impl WidgetRenderer {
                 prev = Some(p);
             }
 
-            // A tick for each prayer along the day; the next one stands out.
-            for row in 0..crate::prayer::PRAYER_ROWS {
-                let x = x_of(prayer.times[row]);
-                let is_next = row == prayer.next_row;
-                let a = if is_next { 0.78 } else { 0.30 } * alpha;
-                brush.SetColor(&rgba(ink.r, ink.g, ink.b, a));
-                let half = if is_next { 4.0 } else { 2.5 };
-                dc.DrawLine(
-                    D2D_POINT_2F { x, y: horizon_y - half },
-                    D2D_POINT_2F { x, y: horizon_y + half },
-                    brush,
-                    if is_next { 1.6 } else { 1.1 },
-                    self.round_stroke.as_ref(),
-                );
-            }
-
-            // The sun on its arc by day; the moon on the night line after dark.
+            // The sun on its arc by day; the moon just above the line after dark.
             let (dot_x, dot_y, is_sun) = if now_min >= sunrise && now_min <= maghrib {
                 let u = (now_min - sunrise) / day_len;
                 (
@@ -5059,7 +5101,7 @@ impl WidgetRenderer {
                     true,
                 )
             } else {
-                (x_of(now_min), horizon_y - 6.0, false)
+                (x_of(now_min), horizon_y - 14.0, false)
             };
             let (dr, dg, db) = if is_sun {
                 (1.0, 0.88, 0.58)
@@ -12554,40 +12596,41 @@ fn prayer_strip_texts(
     let name = prayer.compact_name.as_str();
     let time_text = format!("{} {}", name, prayer.compact_time);
     let rem = crate::prayer::format_remaining(prayer.seconds_to_next);
-    let rem_text = format!("{} {}", name, rem);
-    // "بعد" is Arabic, so it goes with the Arabic names: an English app that
-    // shows "الفجر" must still read "الفجر بعد 2:30".
-    let rem_after = if cfg.prayer_names_english {
-        format!("{} in {}", name, rem)
+    // "باقي 2:30" is about as wide as "الفجر 5:30", so the alternate display
+    // keeps the strip the same width while it swaps between them.
+    let rem_line = if cfg.prayer_names_english {
+        format!("{} left", rem)
     } else {
-        format!("{} بعد {}", name, rem)
+        format!("باقي {}", rem)
     };
-    (time_text, rem_text, rem_after)
+    (time_text, rem_line.clone(), rem_line)
 }
 
 /// Whether the strip's alternate display is mid-transition right now, so the
 /// island keeps drawing while the text slides over.
-pub fn prayer_alt_transitioning() -> bool {
-    let (_, p) = prayer_alt_state(unix_millis());
+pub fn prayer_alt_transitioning(speed: crate::prayer::PrayerAltSpeed) -> bool {
+    let (_, p) = prayer_alt_state(unix_millis(), speed);
     p < 0.999
 }
 
 /// Alternate mode: which text is on (false = the time), and the transition
-/// progress 0..=1 (1 = settled on that text).
-fn prayer_alt_state(ms: u64) -> (bool, f32) {
-    const CYCLE: u64 = 7000;
+/// progress 0..=1 (1 = settled on that text). `speed` stretches the cycle:
+/// 7 s on fast, 14 s on medium, 21 s on slow. The slide itself stays snappy.
+fn prayer_alt_state(ms: u64, speed: crate::prayer::PrayerAltSpeed) -> (bool, f32) {
     const T: u64 = 380;
-    let t = ms % CYCLE;
-    if t < 4000 {
+    let s = speed.scale() as f64;
+    let a = (4000.0 * s) as u64;
+    let b = (2000.0 * s) as u64;
+    let cycle = a + T + b + T;
+    let t = ms % cycle;
+    if t < a {
         (false, 1.0)
-    } else if t < 4000 + T {
-        (false, (t - 4000) as f32 / T as f32)
-    } else if t < 6000 {
+    } else if t < a + T {
+        (false, (t - a) as f32 / T as f32)
+    } else if t < a + T + b {
         (true, 1.0)
-    } else if t < 6000 + T {
-        (true, (t - 6000) as f32 / T as f32)
     } else {
-        (false, 1.0)
+        (true, (t - a - T - b) as f32 / T as f32)
     }
 }
 
@@ -12684,7 +12727,7 @@ fn compute_widget_cache_key(
         mix(&mut h, fnv_str(&snap.prayer.compact_time));
         mix(&mut h, snap.prayer.seconds_to_next as u64);
         if cfg.prayer_display_mode == crate::prayer::PrayerDisplayMode::Alternate {
-            let (show_b, p) = prayer_alt_state(unix_millis());
+            let (show_b, p) = prayer_alt_state(unix_millis(), cfg.prayer_alternate_speed);
             mix(&mut h, show_b as u64);
             mix(&mut h, (p * 30.0).round() as u64);
         }

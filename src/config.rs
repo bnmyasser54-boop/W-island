@@ -624,6 +624,8 @@ pub struct AppConfig {
     pub prayer_phrase_english: bool,
     /// What the compact strip shows: the time, the time left, or both in turn.
     pub prayer_display_mode: crate::prayer::PrayerDisplayMode,
+    /// How fast the alternate display swaps the two texts.
+    pub prayer_alternate_speed: crate::prayer::PrayerAltSpeed,
     /// true = fixed-width search bar; false (default) = minimal pill that
     /// grows with the typed text.
     #[serde(default)]
@@ -900,6 +902,7 @@ impl Default for AppConfig {
             prayer_alert_style: crate::prayer::PrayerAlertStyle::Classic,
             prayer_phrase_english: false,
             prayer_display_mode: crate::prayer::PrayerDisplayMode::Time,
+            prayer_alternate_speed: crate::prayer::PrayerAltSpeed::Fast,
             search_fixed_mode: false,
             search_show_strip_icon: true,
             search_open_hint: true,
