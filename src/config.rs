@@ -249,6 +249,19 @@ pub enum LyricSource {
 }
 
 impl LyricSource {
+    /// Every source, in the default automatic order: the ones that give
+    /// word-by-word lyrics first.
+    pub const ALL: [LyricSource; 8] = [
+        Self::QqMusic,
+        Self::Netease,
+        Self::Unison,
+        Self::BetterLyrics,
+        Self::YouLyPlus,
+        Self::LrcLib,
+        Self::Kugou,
+        Self::Kuwo,
+    ];
+
     pub fn label_zh(self) -> &'static str {
         match self {
             Self::QqMusic => "QQ 音乐",
@@ -407,6 +420,10 @@ pub struct AppConfig {
     pub lyrics_offset_secs: f32,
     pub lyrics_source_mode: LyricSourceMode,
     pub lyrics_manual_source: LyricSource,
+    /// Order the automatic search tries the lyric sources in, and the ones
+    /// switched off (the user's order, like aeri's preferredProviderList).
+    pub lyric_source_order: Vec<LyricSource>,
+    pub lyric_source_off: Vec<LyricSource>,
     pub lyric_transition: LyricTransition,
     pub lyric_transition_fallback: LyricTransition,
     pub word_karaoke_style: WordKaraokeStyle,
@@ -676,6 +693,8 @@ impl Default for AppConfig {
             lyrics_offset_secs: 0.0,
             lyrics_source_mode: LyricSourceMode::Auto,
             lyrics_manual_source: LyricSource::QqMusic,
+            lyric_source_order: LyricSource::ALL.to_vec(),
+            lyric_source_off: Vec::new(),
             lyric_transition: LyricTransition::SlideBlur,
             lyric_transition_fallback: LyricTransition::SlideBlur,
             word_karaoke_style: WordKaraokeStyle::Classic,
@@ -962,7 +981,36 @@ impl AppConfig {
         result
     }
 
+    /// The lyric sources the automatic search may use, in the user's order.
+    pub fn enabled_lyric_sources(&self) -> Vec<LyricSource> {
+        self.lyric_source_order
+            .iter()
+            .copied()
+            .filter(|s| !self.lyric_source_off.contains(s))
+            .collect()
+    }
+
     pub fn sanitize(&mut self) {
+        // Lyric source order: every source once, unknown ones dropped.
+        let mut order: Vec<LyricSource> = Vec::with_capacity(LyricSource::ALL.len());
+        for &src in &self.lyric_source_order {
+            if !order.contains(&src) {
+                order.push(src);
+            }
+        }
+        for &src in &LyricSource::ALL {
+            if !order.contains(&src) {
+                order.push(src);
+            }
+        }
+        self.lyric_source_order = order;
+        let mut off: Vec<LyricSource> = Vec::new();
+        for &src in &self.lyric_source_off {
+            if LyricSource::ALL.contains(&src) && !off.contains(&src) {
+                off.push(src);
+            }
+        }
+        self.lyric_source_off = off;
         self.ui_font_family = self.ui_font_family.trim().to_string();
         self.ui_font_size_px = self
             .ui_font_size_px

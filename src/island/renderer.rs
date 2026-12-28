@@ -6199,7 +6199,8 @@ impl IslandRenderer {
     }
 
     /// The lyric source panel drawn over the expanded media page while the
-    /// source button is on. Rows are recorded for hit testing.
+    /// source button is on: a floating card of chips, the source in use
+    /// highlighted with a tick. Rows are recorded for hit testing.
     fn draw_lyric_source_panel(
         &mut self,
         dc: &ID2D1DeviceContext5,
@@ -6220,10 +6221,10 @@ impl IslandRenderer {
             return;
         }
         let rect = Rect {
-            x: pill.x + 6.0,
-            y: pill.y + 6.0,
-            w: pill.w - 12.0,
-            h: pill.h - 12.0,
+            x: pill.x + 5.0,
+            y: pill.y + 5.0,
+            w: pill.w - 10.0,
+            h: pill.h - 10.0,
         };
         if rect.w < 80.0 || rect.h < 34.0 {
             return;
@@ -6232,41 +6233,68 @@ impl IslandRenderer {
         self.layout.lyric_source_panel = rect;
 
         let is_dark = cfg.is_dark_effective();
+        let fg = if is_dark { 0.97_f32 } else { 0.09_f32 };
+        let accent = self.accent_rgb;
+
+        // Floating card: soft fill, hairline border.
         let bg = if is_dark {
-            rgba(0.07, 0.07, 0.09, 0.95 * alpha)
+            rgba(0.09, 0.10, 0.12, 0.96 * alpha)
         } else {
-            rgba(0.98, 0.98, 0.99, 0.97 * alpha)
+            rgba(0.99, 0.99, 1.0, 0.98 * alpha)
+        };
+        let border = if is_dark {
+            rgba(1.0, 1.0, 1.0, 0.10 * alpha)
+        } else {
+            rgba(0.0, 0.0, 0.0, 0.08 * alpha)
+        };
+        let card = D2D1_ROUNDED_RECT {
+            rect: rect.d2d(),
+            radiusX: 16.0,
+            radiusY: 16.0,
         };
         unsafe {
             self.solid_brush.SetColor(&bg);
-            dc.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: rect.d2d(),
-                    radiusX: 12.0,
-                    radiusY: 12.0,
+            dc.FillRoundedRectangle(&card, &self.solid_brush);
+            self.solid_brush.SetColor(&border);
+            dc.DrawRoundedRectangle(&card, &self.solid_brush, 1.0, None);
+        }
+
+        // Header: an accent dot and the title.
+        let head_h = 15.0;
+        let head_cy = rect.y + 5.0 + head_h * 0.5;
+        unsafe {
+            self.solid_brush
+                .SetColor(&rgba(accent[0], accent[1], accent[2], 0.95 * alpha));
+            dc.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: rect.x + 14.0,
+                        y: head_cy,
+                    },
+                    radiusX: 2.6,
+                    radiusY: 2.6,
                 },
                 &self.solid_brush,
             );
         }
-        let fg = if is_dark { 0.97 } else { 0.09 };
-        let title_h = 15.0;
         let title = crate::i18n::tr("歌词源").to_string();
         unsafe {
-            self.solid_brush.SetColor(&rgba(fg, fg, fg, 0.62 * alpha));
+            self.solid_brush.SetColor(&rgba(fg, fg, fg, 0.88 * alpha));
         }
         draw_text(
             dc,
             &title,
             &self.fmt_exp_artist,
             D2D_RECT_F {
-                left: rect.x + 12.0,
-                top: rect.y + 4.0,
-                right: rect.x + rect.w - 12.0,
-                bottom: rect.y + 4.0 + title_h,
+                left: rect.x + 21.0,
+                top: rect.y + 5.0,
+                right: rect.x + rect.w - 10.0,
+                bottom: rect.y + 5.0 + head_h,
             },
             &self.solid_brush,
         );
-        let list_top = rect.y + 4.0 + title_h + 2.0;
+
+        let list_top = rect.y + 5.0 + head_h + 3.0;
         let list_h = (rect.y + rect.h - 6.0 - list_top).max(0.0);
         let n = panel.choices.len().min(8);
         if n == 0 {
@@ -6277,78 +6305,78 @@ impl IslandRenderer {
             };
             let text = crate::i18n::tr(msg).to_string();
             unsafe {
-                self.solid_brush.SetColor(&rgba(fg, fg, fg, 0.8 * alpha));
+                self.solid_brush.SetColor(&rgba(fg, fg, fg, 0.72 * alpha));
             }
             draw_text(
                 dc,
                 &text,
                 &self.fmt_exp_artist,
                 D2D_RECT_F {
-                    left: rect.x + 12.0,
+                    left: rect.x + 10.0,
                     top: list_top,
-                    right: rect.x + rect.w - 12.0,
+                    right: rect.x + rect.w - 10.0,
                     bottom: list_top + list_h,
                 },
                 &self.solid_brush,
             );
             return;
         }
-        let row_h = (list_h / n as f32).clamp(13.0, 22.0);
-        let small = row_h < 15.5;
+        let row_h = (list_h / n as f32).clamp(15.0, 26.0);
+        let small = row_h < 17.5;
         for (i, ch) in panel.choices.iter().take(n).enumerate() {
             let row = Rect {
-                x: rect.x + 5.0,
+                x: rect.x + 6.0,
                 y: list_top + row_h * i as f32,
-                w: rect.w - 10.0,
-                h: row_h,
+                w: rect.w - 12.0,
+                h: row_h - 2.0,
             };
             self.layout.lyric_source_rows[i] = row;
             let is_current = panel.current == Some(ch.source);
             let hovered = hover == HitTarget::LyricSourceRow(i);
-            if is_current || hovered {
-                let hl_a = if hovered { 0.14 } else { 0.08 };
-                let hl = if is_dark {
-                    rgba(1.0, 1.0, 1.0, hl_a * alpha)
+            let chip = if is_current {
+                rgba(accent[0], accent[1], accent[2], if is_dark { 0.26 } else { 0.18 } * alpha)
+            } else if hovered {
+                if is_dark {
+                    rgba(1.0, 1.0, 1.0, 0.13 * alpha)
                 } else {
-                    rgba(0.0, 0.0, 0.0, hl_a * alpha)
-                };
-                unsafe {
-                    self.solid_brush.SetColor(&hl);
-                    dc.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: row.d2d(),
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        },
-                        &self.solid_brush,
-                    );
+                    rgba(0.0, 0.0, 0.0, 0.07 * alpha)
                 }
+            } else if is_dark {
+                rgba(1.0, 1.0, 1.0, 0.05 * alpha)
+            } else {
+                rgba(0.0, 0.0, 0.0, 0.03 * alpha)
+            };
+            unsafe {
+                self.solid_brush.SetColor(&chip);
+                dc.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: row.d2d(),
+                        radiusX: (row.h * 0.5).min(11.0),
+                        radiusY: (row.h * 0.5).min(11.0),
+                    },
+                    &self.solid_brush,
+                );
             }
             let dot_rgb = if ch.word_by_word {
                 [0.30_f32, 0.62, 1.0]
             } else {
                 [0.98_f32, 0.78, 0.22]
             };
+            let dot_r = (row.h * 0.16).clamp(2.4, 3.2);
             unsafe {
                 self.solid_brush
                     .SetColor(&rgba(dot_rgb[0], dot_rgb[1], dot_rgb[2], 0.95 * alpha));
                 dc.FillEllipse(
                     &D2D1_ELLIPSE {
                         point: D2D_POINT_2F {
-                            x: row.x + 10.0,
+                            x: row.x + 12.0,
                             y: row.y + row.h * 0.5,
                         },
-                        radiusX: 3.0,
-                        radiusY: 3.0,
+                        radiusX: dot_r,
+                        radiusY: dot_r,
                     },
                     &self.solid_brush,
                 );
-                self.solid_brush.SetColor(&rgba(
-                    fg,
-                    fg,
-                    fg,
-                    if is_current { 0.98 } else { 0.84 } * alpha,
-                ));
             }
             let name = crate::i18n::tr(ch.source.label_zh()).to_string();
             let fmt = if small {
@@ -6356,18 +6384,38 @@ impl IslandRenderer {
             } else {
                 &self.fmt_exp_artist
             };
+            unsafe {
+                self.solid_brush.SetColor(&rgba(
+                    fg,
+                    fg,
+                    fg,
+                    if is_current { 0.98 } else { 0.82 } * alpha,
+                ));
+            }
             draw_text(
                 dc,
                 &name,
                 fmt,
                 D2D_RECT_F {
-                    left: row.x + 19.0,
+                    left: row.x + 21.0,
                     top: row.y,
-                    right: row.x + row.w - 4.0,
+                    right: row.x + row.w - 22.0,
                     bottom: row.y + row.h,
                 },
                 &self.solid_brush,
             );
+            if is_current {
+                let icon = if is_dark { 0xFFFFFF } else { 0x18181B };
+                self.svg.draw(
+                    dc,
+                    IconKind::Check,
+                    row.x + row.w - 12.0,
+                    row.y + row.h * 0.5,
+                    10.0,
+                    icon,
+                    0.9 * alpha,
+                );
+            }
         }
     }
 

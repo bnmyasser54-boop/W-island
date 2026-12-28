@@ -3256,7 +3256,7 @@ impl IslandWindow {
                 }
                 let _done = Done(running_flag);
                 logger::ensure_thread_stack_guarantee();
-                let deadline = Instant::now() + Duration::from_secs(20);
+                let deadline = Instant::now() + Duration::from_secs(12);
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     crate::lyrics::probe_lyric_sources(&query, &out, &cancel, deadline);
                 }));
@@ -3266,25 +3266,40 @@ impl IslandWindow {
             });
     }
 
+    /// Probe answers that have lyrics, in the user's source order.
+    fn lyric_source_found(&self, cfg: &AppConfig) -> Vec<crate::lyrics::LyricSourceProbe> {
+        let mut found: Vec<crate::lyrics::LyricSourceProbe> = self
+            .lyric_probe
+            .lock()
+            .map(|v| v.iter().filter(|e| e.found).copied().collect())
+            .unwrap_or_default();
+        let rank = |src: crate::config::LyricSource| {
+            cfg.lyric_source_order
+                .iter()
+                .position(|&o| o == src)
+                .unwrap_or(usize::MAX)
+        };
+        found.sort_by_key(|e| rank(e.source));
+        found
+    }
+
     /// What the source panel shows right now.
-    fn lyric_source_panel_view(&self) -> Option<crate::island::renderer::LyricSourcePanel> {
+    fn lyric_source_panel_view(
+        &self,
+        cfg: &AppConfig,
+    ) -> Option<crate::island::renderer::LyricSourcePanel> {
         if !self.lyric_source_panel_open {
             return None;
         }
         use std::sync::atomic::Ordering;
         let choices = self
-            .lyric_probe
-            .lock()
-            .map(|v| {
-                v.iter()
-                    .filter(|e| e.found)
-                    .map(|e| crate::island::renderer::LyricSourceChoice {
-                        source: e.source,
-                        word_by_word: e.word_by_word,
-                    })
-                    .collect()
+            .lyric_source_found(cfg)
+            .into_iter()
+            .map(|e| crate::island::renderer::LyricSourceChoice {
+                source: e.source,
+                word_by_word: e.word_by_word,
             })
-            .unwrap_or_default();
+            .collect();
         Some(crate::island::renderer::LyricSourcePanel {
             choices,
             current: self.lyric_source_now,
@@ -3293,12 +3308,8 @@ impl IslandWindow {
     }
 
     /// Picks a source from the panel: pins it for this track.
-    fn lyric_source_pick(&mut self, idx: usize) -> IslandEvent {
-        let entries: Vec<crate::lyrics::LyricSourceProbe> = self
-            .lyric_probe
-            .lock()
-            .map(|v| v.iter().filter(|e| e.found).copied().collect())
-            .unwrap_or_default();
+    fn lyric_source_pick(&mut self, cfg: &AppConfig, idx: usize) -> IslandEvent {
+        let entries = self.lyric_source_found(cfg);
         let Some(entry) = entries.get(idx).copied() else {
             return IslandEvent::None;
         };
@@ -3380,7 +3391,7 @@ impl IslandWindow {
                 logger::info("UI", "Clicked lyric source button");
                 self.lyric_source_click(media)
             }
-            HitTarget::LyricSourceRow(idx) => self.lyric_source_pick(idx),
+            HitTarget::LyricSourceRow(idx) => self.lyric_source_pick(cfg, idx),
             HitTarget::LyricSourcePanel => {
                 self.lyric_source_panel_open = false;
                 self.dirty = true;
@@ -5251,7 +5262,7 @@ impl IslandWindow {
                 })
             })
             .flatten();
-        let source_panel = self.lyric_source_panel_view();
+        let source_panel = self.lyric_source_panel_view(cfg);
         {
             let (swap_chain, weather_vfx) = (&self.swap_chain, &mut self.weather_vfx);
             let mut bg_fn = |bg_pill: Rect| -> bool {

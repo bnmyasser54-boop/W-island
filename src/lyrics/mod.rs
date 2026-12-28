@@ -214,6 +214,7 @@ impl LyricTrack {
 struct CacheKey {
     mode: LyricSourceMode,
     manual_source: LyricSource,
+    source_order: Vec<LyricSource>,
     want_wbw: bool,
     title: String,
     artist: String,
@@ -224,6 +225,7 @@ impl CacheKey {
     fn from_request(
         mode: LyricSourceMode,
         manual_source: LyricSource,
+        source_order: &[LyricSource],
         want_wbw: bool,
         query: &TrackQuery,
     ) -> Self {
@@ -234,6 +236,7 @@ impl CacheKey {
             } else {
                 manual_source
             },
+            source_order: source_order.to_vec(),
             want_wbw,
             title: query.cache_title_key().to_string(),
             artist: query.cache_artist_key().to_string(),
@@ -250,6 +253,7 @@ struct FetchJob {
     query: Arc<TrackQuery>,
     mode: LyricSourceMode,
     manual_source: LyricSource,
+    source_order: Vec<LyricSource>,
     want_wbw: bool,
     cancel: Arc<AtomicBool>,
 }
@@ -266,6 +270,7 @@ struct RequestSignature {
     track_key: String,
     mode: LyricSourceMode,
     manual_source: LyricSource,
+    source_order: Vec<LyricSource>,
     want_wbw: bool,
     browser_duration_blocked: bool,
 }
@@ -335,7 +340,9 @@ fn set_current_thread_low_memory_priority() {
 
 fn run_fetch_once(job: &FetchJob) -> Option<SourceMatch> {
     match job.mode {
-        LyricSourceMode::Auto => fetch_auto_concurrent(&job.query, job.want_wbw, &job.cancel),
+        LyricSourceMode::Auto => {
+            fetch_auto_concurrent(&job.query, job.want_wbw, &job.cancel, &job.source_order)
+        }
         LyricSourceMode::Manual => fetch_from_source(
             job.manual_source,
             &job.query,
@@ -355,8 +362,9 @@ pub struct LyricController {
     wbw_circuit_open: Arc<AtomicBool>,
     active_cancel: Mutex<Arc<AtomicBool>>,
     last_sig: Mutex<Option<RequestSignature>>,
-    /// A source picked for one track from the island's source button.
-    pinned_source: Mutex<Option<(String, LyricSource)>>,
+    /// Sources picked per track from the island's source button (recent
+    /// tracks, most recent last).
+    pinned_source: Mutex<Vec<(String, LyricSource)>>,
     wbw_retry_at: Mutex<Instant>,
     cmd_tx: Sender<WorkerMsg>,
     notify_hwnd: Arc<Mutex<isize>>,
@@ -408,7 +416,7 @@ impl LyricController {
             wbw_circuit_open,
             active_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             last_sig: Mutex::new(None),
-            pinned_source: Mutex::new(None),
+            pinned_source: Mutex::new(Vec::new()),
             wbw_retry_at: Mutex::new(Instant::now()),
             cmd_tx,
             notify_hwnd,
@@ -429,8 +437,14 @@ impl LyricController {
 
     /// Use `source` for this track only (the island's source button).
     pub fn pin_source(&self, track_key: &str, source: LyricSource) {
+        const PIN_CAP: usize = 64;
         if let Ok(mut p) = self.pinned_source.lock() {
-            *p = Some((track_key.to_string(), source));
+            p.retain(|(k, _)| k != track_key);
+            p.push((track_key.to_string(), source));
+            if p.len() > PIN_CAP {
+                let drop_n = p.len() - PIN_CAP;
+                p.drain(0..drop_n);
+            }
         }
     }
 
@@ -438,7 +452,7 @@ impl LyricController {
         self.pinned_source
             .lock()
             .ok()
-            .and_then(|p| p.as_ref().filter(|(k, _)| k.as_str() == track_key).map(|(_, s)| *s))
+            .and_then(|p| p.iter().find(|(k, _)| k == track_key).map(|(_, s)| *s))
     }
 
     /// After the breaker opened, try word-by-word again once in a while.
@@ -512,6 +526,7 @@ impl LyricController {
             cfg.lyrics_source_mode
         };
         let manual_source = pinned.unwrap_or(cfg.lyrics_manual_source);
+        let source_order = cfg.enabled_lyric_sources();
         let want_wbw = cfg.word_by_word_lyrics && !self.is_wbw_auto_disabled();
         let is_browser = is_browser_app(&media.app_id);
         let browser_duration_blocked = is_browser && is_non_song_duration(media.duration_secs);
@@ -524,6 +539,7 @@ impl LyricController {
             } else {
                 manual_source
             },
+            source_order: source_order.clone(),
             want_wbw,
             browser_duration_blocked,
         };
@@ -571,7 +587,8 @@ impl LyricController {
             return;
         }
 
-        let cache_key = CacheKey::from_request(mode, manual_source, want_wbw, &query);
+        let cache_key =
+            CacheKey::from_request(mode, manual_source, &source_order, want_wbw, &query);
         if let Some(retagged) =
             lookup_cached_track(&self.cache, &cache_key, media.track_revision, &track_key)
         {
@@ -593,6 +610,7 @@ impl LyricController {
             query,
             mode,
             manual_source,
+            source_order,
             want_wbw,
             cancel,
         })));
@@ -836,6 +854,7 @@ pub fn fetch_auto_concurrent(
     query: &Arc<TrackQuery>,
     want_wbw: bool,
     parent_cancel: &Arc<AtomicBool>,
+    order: &[LyricSource],
 ) -> Option<SourceMatch> {
     let start = Instant::now();
     let hard_deadline = start + HARD_TIMEOUT;
@@ -846,16 +865,13 @@ pub fn fetch_auto_concurrent(
     } else {
         (start + AUTO_PRIMARY_TIMEOUT).min(hard_deadline)
     };
-
-    let primary_results = fetch_sources_batch(
-        &[
-            LyricSource::QqMusic,
-            LyricSource::Netease,
-            LyricSource::LrcLib,
-            LyricSource::Unison,
-            LyricSource::BetterLyrics,
-            LyricSource::YouLyPlus,
-        ],
+    let sources: Vec<LyricSource> = if order.is_empty() {
+        LyricSource::ALL.to_vec()
+    } else {
+        order.to_vec()
+    };
+    let results = fetch_sources_batch(
+        &sources,
         query,
         want_wbw,
         want_wbw,
@@ -863,26 +879,7 @@ pub fn fetch_auto_concurrent(
         AUTO_FAST_WINDOW,
         primary_deadline,
     );
-    if !primary_results.is_empty() {
-        return pick_best_auto_match(primary_results);
-    }
-
-    if parent_cancel.load(Ordering::Relaxed)
-        || Instant::now() + Duration::from_millis(300) >= hard_deadline
-    {
-        return None;
-    }
-
-    let fallback_results = fetch_sources_batch(
-        &[LyricSource::Kugou, LyricSource::Kuwo],
-        query,
-        want_wbw,
-        false,
-        parent_cancel,
-        AUTO_FALLBACK_FAST_WINDOW,
-        hard_deadline,
-    );
-    pick_best_auto_match(fallback_results)
+    pick_best_auto_match(results, &sources)
 }
 
 struct InFlightSlotGuard;
@@ -1028,55 +1025,90 @@ pub const PROBE_SOURCES: [LyricSource; 8] = [
     LyricSource::YouLyPlus,
 ];
 
-/// Asks every source for this track, one after another, appending each answer
-/// to `out` as it comes. Runs on its own thread; bounded by `deadline`.
+/// Asks every source for this track — all at once — appending each answer to
+/// `out` as it comes. Runs on its own thread; bounded by `deadline`.
 pub fn probe_lyric_sources(
     query: &TrackQuery,
     out: &Mutex<Vec<LyricSourceProbe>>,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     deadline: Instant,
 ) {
+    let (tx, rx) = mpsc::channel::<LyricSourceProbe>();
+    let mut spawned = 0usize;
     for source in PROBE_SOURCES {
         if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
             break;
         }
-        // One bad answer must not stop the rest of the list.
-        let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            fetch_from_source(source, query, true, cancel, deadline)
-        }))
-        .ok()
-        .flatten();
-        let entry = match fetched {
-            Some(m) => LyricSourceProbe {
-                source,
-                found: true,
-                word_by_word: has_word_by_word_data(&m.lines),
-            },
-            None => LyricSourceProbe {
-                source,
-                found: false,
-                word_by_word: false,
-            },
-        };
-        if let Ok(mut v) = out.lock() {
-            v.push(entry);
+        let q = query.clone();
+        let tx_c = tx.clone();
+        let cancel_c = Arc::clone(cancel);
+        let res = thread::Builder::new()
+            .name("wacisland-lyric-probe-src".into())
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                // One bad answer must not stop the rest of the list.
+                let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    fetch_from_source(source, &q, true, &cancel_c, deadline)
+                }))
+                .ok()
+                .flatten();
+                let entry = match fetched {
+                    Some(m) => LyricSourceProbe {
+                        source,
+                        found: true,
+                        word_by_word: has_word_by_word_data(&m.lines),
+                    },
+                    None => LyricSourceProbe {
+                        source,
+                        found: false,
+                        word_by_word: false,
+                    },
+                };
+                let _ = tx_c.send(entry);
+            });
+        if res.is_ok() {
+            spawned += 1;
+        }
+    }
+    drop(tx);
+    let mut done = 0usize;
+    while done < spawned {
+        let now = Instant::now();
+        if now >= deadline || cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let wait = deadline
+            .saturating_duration_since(now)
+            .min(Duration::from_millis(80));
+        match rx.recv_timeout(wait) {
+            Ok(entry) => {
+                done += 1;
+                if let Ok(mut v) = out.lock() {
+                    v.push(entry);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
 }
 
-/// A word-by-word result beats a line-synced one of the same match.
-const WBW_PICK_BONUS: i32 = 15;
-
-pub fn pick_best_auto_match(results: Vec<SourceMatch>) -> Option<SourceMatch> {
+/// Word-by-word answers come first; among them the user's source order
+/// decides (like aeri's preferredProviderList), and the score breaks ties
+/// inside one source.
+pub fn pick_best_auto_match(results: Vec<SourceMatch>, order: &[LyricSource]) -> Option<SourceMatch> {
+    let rank = |src: LyricSource| order.iter().position(|&o| o == src).unwrap_or(usize::MAX);
     results.into_iter().max_by(|a, b| {
-        let sa = a.score
-            + auto_source_priority_bonus(a.source)
-            + if has_word_by_word_data(&a.lines) { WBW_PICK_BONUS } else { 0 };
-        let sb = b.score
-            + auto_source_priority_bonus(b.source)
-            + if has_word_by_word_data(&b.lines) { WBW_PICK_BONUS } else { 0 };
-        sa.cmp(&sb)
-            .then_with(|| source_tiebreak_rank(a.source).cmp(&source_tiebreak_rank(b.source)))
+        let wa = has_word_by_word_data(&a.lines);
+        let wb = has_word_by_word_data(&b.lines);
+        wa.cmp(&wb)
+            .then_with(|| rank(b.source).cmp(&rank(a.source)))
+            .then_with(|| {
+                let sa = a.score + auto_source_priority_bonus(a.source);
+                let sb = b.score + auto_source_priority_bonus(b.source);
+                sa.cmp(&sb)
+                    .then_with(|| source_tiebreak_rank(a.source).cmp(&source_tiebreak_rank(b.source)))
+            })
     })
 }
 
@@ -1333,22 +1365,34 @@ mod tests {
     }
 
     #[test]
-    fn auto_mode_prefers_qq_on_tie_and_higher_score_otherwise() {
-        let picked = pick_best_auto_match(vec![
-            sample_track(LyricSource::LrcLib, 85),
-            sample_track(LyricSource::Netease, 85),
-            sample_track(LyricSource::QqMusic, 85),
-        ])
+    fn auto_mode_picks_the_first_source_in_the_user_order() {
+        let picked = pick_best_auto_match(
+            vec![
+                sample_track(LyricSource::LrcLib, 85),
+                sample_track(LyricSource::Netease, 85),
+                sample_track(LyricSource::QqMusic, 85),
+            ],
+            &LyricSource::ALL,
+        )
         .unwrap();
         assert_eq!(picked.source, LyricSource::QqMusic);
 
-        let picked2 = pick_best_auto_match(vec![
-            sample_track(LyricSource::QqMusic, 70),
-            sample_track(LyricSource::Netease, 82),
-            sample_track(LyricSource::LrcLib, 75),
-        ])
+        // The user's order beats the score.
+        let order = [
+            LyricSource::LrcLib,
+            LyricSource::Netease,
+            LyricSource::QqMusic,
+        ];
+        let picked2 = pick_best_auto_match(
+            vec![
+                sample_track(LyricSource::QqMusic, 95),
+                sample_track(LyricSource::Netease, 82),
+                sample_track(LyricSource::LrcLib, 75),
+            ],
+            &order,
+        )
         .unwrap();
-        assert_eq!(picked2.source, LyricSource::Netease);
+        assert_eq!(picked2.source, LyricSource::LrcLib);
     }
 
     #[test]
@@ -1471,8 +1515,8 @@ mod tests {
     fn cache_key_uses_simplified_normalization_and_negative_cache_enforces_ttl_and_cap() {
         let q_trad = build_track_query("晴天", "周杰倫", "葉惠美", 269.0);
         let q_simp = build_track_query("晴天", "周杰伦", "叶惠美", 269.0);
-        let k1 = CacheKey::from_request(LyricSourceMode::Auto, LyricSource::QqMusic, false, &q_trad);
-        let k2 = CacheKey::from_request(LyricSourceMode::Auto, LyricSource::Kuwo, false, &q_simp);
+        let k1 = CacheKey::from_request(LyricSourceMode::Auto, LyricSource::QqMusic, &LyricSource::ALL, false, &q_trad);
+        let k2 = CacheKey::from_request(LyricSourceMode::Auto, LyricSource::Kuwo, &LyricSource::ALL, false, &q_simp);
         assert_eq!(k1, k2);
 
         let t0 = Instant::now();
@@ -1602,7 +1646,7 @@ mod tests {
         }
 
         let t0 = Instant::now();
-        let auto = fetch_auto_concurrent(&q_all, true, &cancel).expect("auto concurrent match");
+        let auto = fetch_auto_concurrent(&q_all, true, &cancel, &LyricSource::ALL).expect("auto concurrent match");
         let auto_ms = t0.elapsed().as_millis();
         eprintln!(
             "[LIVE] AUTO(十年) -> winner={} score={} lines={} elapsed={}ms",
@@ -1616,7 +1660,7 @@ mod tests {
 
         let q_jay = Arc::new(build_track_query("晴天", "周杰伦", "叶惠美", 269.0));
         let t1 = Instant::now();
-        let auto_jay = fetch_auto_concurrent(&q_jay, true, &cancel).expect("auto jay match");
+        let auto_jay = fetch_auto_concurrent(&q_jay, true, &cancel, &LyricSource::ALL).expect("auto jay match");
         let jay_ms = t1.elapsed().as_millis();
         eprintln!(
             "[LIVE] AUTO(晴天) -> winner={} score={} lines={} elapsed={}ms",

@@ -234,6 +234,11 @@ pub(super) const ITEMS: &[(SettingsTab, &str, &str)] = &[
     ),
     (
         SettingsTab::Media,
+        "歌词源顺序",
+        "自动模式下按这个顺序找歌词源，可以开关并调整先后",
+    ),
+    (
+        SettingsTab::Media,
         "逐字动画",
         "设置逐字歌词高亮推进时的动画",
     ),

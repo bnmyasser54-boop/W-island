@@ -1782,6 +1782,9 @@ pub enum ControlId {
     BtnSearchHistoryClear,
     BookmarkDelete(usize),
     BookmarkEdit(usize),
+    LyricSourceToggle(usize),
+    LyricSourceUp(usize),
+    LyricSourceDown(usize),
     BtnBookmarkAdd,
     BtnBookmarkSave,
     BtnBookmarkCancel,
@@ -3185,6 +3188,42 @@ impl SettingsWindow {
                     &format!("Word-by-word lyrics -> {}", cfg.word_by_word_lyrics),
                 );
                 SettingsAction::ConfigChanged
+            }
+            ControlId::LyricSourceToggle(i) => {
+                if let Some(&src) = cfg.lyric_source_order.get(i) {
+                    if let Some(pos) = cfg.lyric_source_off.iter().position(|&s| s == src) {
+                        cfg.lyric_source_off.remove(pos);
+                    } else {
+                        cfg.lyric_source_off.push(src);
+                    }
+                    logger::info(
+                        "SETTINGS",
+                        &format!(
+                            "Lyric source {} enabled -> {}",
+                            src.label_zh(),
+                            !cfg.lyric_source_off.contains(&src)
+                        ),
+                    );
+                    SettingsAction::ConfigChanged
+                } else {
+                    SettingsAction::None
+                }
+            }
+            ControlId::LyricSourceUp(i) => {
+                if i > 0 && i < cfg.lyric_source_order.len() {
+                    cfg.lyric_source_order.swap(i - 1, i);
+                    SettingsAction::ConfigChanged
+                } else {
+                    SettingsAction::None
+                }
+            }
+            ControlId::LyricSourceDown(i) => {
+                if i + 1 < cfg.lyric_source_order.len() {
+                    cfg.lyric_source_order.swap(i, i + 1);
+                    SettingsAction::ConfigChanged
+                } else {
+                    SettingsAction::None
+                }
             }
             ControlId::ToggleDualLineLyrics => {
                 cfg.dual_line_lyrics = !cfg.dual_line_lyrics;
@@ -5477,7 +5516,10 @@ impl SettingsWindow {
         let view_top = 52.0;
         let view_bottom = SETTINGS_H_DIP - 8.0;
         let view_h = view_bottom - view_top;
-        let content_total_h = 4.0 + row_h * lyric_rows + 12.0 + row_h * media_rows + 12.0;
+        let source_order_h =
+            44.0 + 40.0 * crate::config::LyricSource::ALL.len() as f32 + 6.0;
+        let content_total_h =
+            4.0 + row_h * lyric_rows + 12.0 + source_order_h + 12.0 + row_h * media_rows + 12.0;
         self.max_scroll_y = (content_total_h - view_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
 
@@ -5688,9 +5730,90 @@ impl SettingsWindow {
             lidx += 1.0;
         }
 
-        let card = Rect {
+        // Lyric source order: the order the automatic search tries sources in.
+        let order_card = Rect {
             x: cx,
             y: lyric_card.y + lyric_card.h + 12.0,
+            w: cw,
+            h: source_order_h,
+        };
+        draw_card(&self.dc, order_card, theme);
+        let ord_hdr = Rect {
+            x: cx,
+            y: order_card.y,
+            w: cw,
+            h: 44.0,
+        };
+        draw_setting_row_header(
+            &self.dc, &mut self.svg, ord_hdr, IconKind::Source,
+            "歌词源顺序",
+            "自动模式下按这个顺序找歌词源，可以开关并调整先后",
+            theme, &self.fmt_row_title, &self.fmt_row_sub, 120.0,
+        );
+        let mut ord_y = order_card.y + 44.0;
+        let order_len = cfg.lyric_source_order.len();
+        for (i, &src) in cfg.lyric_source_order.iter().enumerate() {
+            let row = Rect { x: cx, y: ord_y, w: cw, h: 40.0 };
+            let enabled = !cfg.lyric_source_off.contains(&src);
+            draw_text_s(
+                &self.dc,
+                src.label_zh(),
+                &self.fmt_row_title,
+                Rect { x: row.x + 14.0, y: row.y + 4.0, w: (row.w - 28.0 - 150.0).max(80.0), h: 17.0 },
+                if enabled { theme.text_primary } else { theme.text_muted },
+            );
+            draw_text_s(
+                &self.dc,
+                &format!("#{}", i + 1),
+                &self.fmt_row_sub,
+                Rect { x: row.x + 14.0, y: row.y + 21.0, w: 60.0, h: 14.0 },
+                theme.text_muted,
+            );
+            let tg = Rect {
+                x: row.x + row.w - 38.0 - 40.0,
+                y: row.y + (40.0 - 20.0) * 0.5,
+                w: 38.0,
+                h: 20.0,
+            };
+            push_zone_clipped(&mut self.zones, ControlId::LyricSourceToggle(i), tg);
+            draw_toggle(
+                &self.dc, tg, enabled,
+                self.hovered == Some(ControlId::LyricSourceToggle(i)), theme,
+            );
+            let up = Rect {
+                x: tg.x - 8.0 - 28.0,
+                y: row.y + 6.0,
+                w: 26.0,
+                h: 28.0,
+            };
+            let dn = Rect {
+                x: up.x - 4.0 - 26.0,
+                y: row.y + 6.0,
+                w: 26.0,
+                h: 28.0,
+            };
+            if i > 0 {
+                push_zone_clipped(&mut self.zones, ControlId::LyricSourceUp(i), up);
+            }
+            if i + 1 < order_len {
+                push_zone_clipped(&mut self.zones, ControlId::LyricSourceDown(i), dn);
+            }
+            draw_stepper_button(
+                &self.dc, up, "↑",
+                i > 0 && self.hovered == Some(ControlId::LyricSourceUp(i)),
+                theme, &self.fmt_btn,
+            );
+            draw_stepper_button(
+                &self.dc, dn, "↓",
+                i + 1 < order_len && self.hovered == Some(ControlId::LyricSourceDown(i)),
+                theme, &self.fmt_btn,
+            );
+            ord_y += 40.0;
+        }
+
+        let card = Rect {
+            x: cx,
+            y: order_card.y + order_card.h + 12.0,
             w: cw,
             h: row_h * media_rows,
         };
