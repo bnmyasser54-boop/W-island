@@ -5,7 +5,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    CLSID_D2D1GaussianBlur, ID2D1Bitmap1, ID2D1Brush, ID2D1DeviceContext5, ID2D1Effect,
+    ID2D1Bitmap1, ID2D1Brush, ID2D1DeviceContext5, ID2D1Effect,
     ID2D1Geometry,
     ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -1567,70 +1567,6 @@ impl IslandRenderer {
         None
     }
 
-    /// Draw a favicon bitmap blurred by `sigma_dip` (destination-space
-    /// DIP) into `rect`, via the shared Gaussian blur effect scaled by
-    /// a transform. Returns false when blur is unavailable.
-    fn draw_search_icon_blurred(
-        &mut self,
-        dc: &ID2D1DeviceContext5,
-        bmp: &ID2D1Bitmap1,
-        sigma_dip: f32,
-        rect: Rect,
-    ) -> bool {
-        if self.blur_effect.is_none() {
-            self.blur_effect = unsafe { dc.CreateEffect(&CLSID_D2D1GaussianBlur) }.ok();
-        }
-        let Some(effect) = &self.blur_effect else {
-            return false;
-        };
-        unsafe {
-            effect.SetInput(0, bmp, true);
-            let bsize = bmp.GetSize();
-            let crop = square_crop(bsize.width, bsize.height);
-            let crop_w = (crop.right - crop.left).max(1.0);
-            let scale = rect.w / crop_w;
-            let sigma_src = (sigma_dip / scale).clamp(0.0, 250.0);
-            let _ = set_effect_f32(
-                effect,
-                D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
-                sigma_src,
-            );
-            let _ = set_effect_u32(
-                effect,
-                D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32,
-                D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32,
-            );
-            let _ = set_effect_u32(
-                effect,
-                D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
-                D2D1_BORDER_MODE_SOFT.0 as u32,
-            );
-            let Ok(output) = effect.GetOutput() else {
-                return false;
-            };
-            let mut previous = Matrix3x2::identity();
-            dc.GetTransform(&mut previous);
-            let mine = Matrix3x2 {
-                M11: scale,
-                M12: 0.0,
-                M21: 0.0,
-                M22: scale,
-                M31: rect.x - crop.left * scale,
-                M32: rect.y - crop.top * scale,
-            };
-            dc.SetTransform(&(mine * previous));
-            let _ = dc.DrawImage(
-                &output,
-                None,
-                Some(&crop),
-                D2D1_INTERPOLATION_MODE_LINEAR,
-                D2D1_COMPOSITE_MODE_SOURCE_OVER,
-            );
-            dc.SetTransform(&previous);
-            true
-        }
-    }
-
     /// Draw one search-icon layer (favicon bitmap or the unified glyph)
     /// with alpha / offset / scale for transitions.
     #[allow(clippy::too_many_arguments)]
@@ -1645,7 +1581,6 @@ impl IslandRenderer {
         dx: f32,
         dy: f32,
         scale: f32,
-        sigma: f32,
     ) {
         if alpha <= 0.01 {
             return;
@@ -1676,18 +1611,14 @@ impl IslandRenderer {
                     let source = square_crop(bsize.width, bsize.height);
                     unsafe {
                         dc.PushLayer(&params, None);
-                        let blurred = sigma > 0.05
-                            && self.draw_search_icon_blurred(dc, bmp, sigma, rect);
-                        if !blurred {
-                            dc.DrawBitmap(
-                                bmp,
-                                Some(&rect.d2d()),
-                                1.0,
-                                windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR,
-                                Some(&source),
-                                None,
-                            );
-                        }
+                        dc.DrawBitmap(
+                            bmp,
+                            Some(&rect.d2d()),
+                            1.0,
+                            windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR,
+                            Some(&source),
+                            None,
+                        );
                         dc.PopLayer();
                     }
                     unsafe { std::mem::ManuallyDrop::drop(&mut params.geometricMask) };
@@ -1773,16 +1704,14 @@ impl IslandRenderer {
             self.search_icon_prev_glyph = prev_snapshot_glyph;
             self.search_icon_since = Instant::now();
         }
-        // Icon swap: calm in-place crossfade. The outgoing icon softly
-        // blurs/scales down while fading; the incoming one un-blurs and
-        // settles in — no travel, which suits a tiny 20px icon.
-        let allow_blur = !cfg.performance_mode;
-        let trans_dur = 0.34 / speed;
+        // Icon swap: quick in-place crossfade with a tiny scale settle.
+        // Every curve passes exactly through its steady-state value at
+        // t = 1, so handing off to the static draw has no visible cut.
+        let trans_dur = 0.22 / speed;
         let t = (self.search_icon_since.elapsed().as_secs_f32() / trans_dur).clamp(0.0, 1.0);
         let has_prev = !self.search_icon_prev_key.is_empty() && t < 1.0;
         if has_prev {
-            let out_t = smoothstep(0.0, 0.75, t);
-            let out_sigma = if allow_blur { 1.5 * smoothstep(0.1, 0.9, t) } else { 0.0 };
+            let out_t = smoothstep(0.0, 0.8, t);
             let prev_bmp_owned = if self.search_icon_prev_glyph {
                 None
             } else {
@@ -1797,17 +1726,11 @@ impl IslandRenderer {
                 1.0 - out_t,
                 0.0,
                 0.0,
-                1.0 - 0.08 * out_t,
-                out_sigma,
+                1.0 - 0.06 * out_t,
             );
         }
         {
-            let in_t = smoothstep(0.12, 0.88, t);
-            let in_sigma = if allow_blur {
-                1.5 * (1.0 - smoothstep(0.1, 0.8, t))
-            } else {
-                0.0
-            };
+            let in_t = smoothstep(0.1, 0.9, t);
             let bmp_ref = cur_bmp.as_ref();
             self.draw_search_icon_layer(
                 dc,
@@ -1815,11 +1738,10 @@ impl IslandRenderer {
                 icon_size,
                 is_dark,
                 bmp_ref,
-                if has_prev { 0.25 + 0.75 * in_t } else { 1.0 },
+                if has_prev { in_t } else { 1.0 },
                 0.0,
                 0.0,
-                0.92 + 0.08 * in_t,
-                if has_prev { in_sigma } else { 0.0 },
+                if has_prev { 0.94 + 0.06 * in_t } else { 1.0 },
             );
         }
 
