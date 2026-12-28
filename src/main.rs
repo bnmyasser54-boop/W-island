@@ -15,6 +15,7 @@ mod i18n;
 mod island;
 mod logger;
 mod lyrics;
+mod prayer;
 mod physics;
 mod power;
 mod settings;

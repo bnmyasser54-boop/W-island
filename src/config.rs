@@ -527,6 +527,26 @@ pub struct AppConfig {
     pub disk_style: DiskWidgetStyle,
     pub disk_expanded_style: DiskExpandedStyle,
     pub search_widget_enabled: bool,
+    // --- Prayer times (مواقيت الصلاة) ---
+    pub prayer_widget_enabled: bool,
+    #[serde(deserialize_with = "deserialize_widget_expand_mode")]
+    pub prayer_expand_mode: WidgetExpandMode,
+    /// Preset city name (see `crate::prayer::CITIES`); its coordinates are
+    /// kept in `prayer_lat` / `prayer_lon`.
+    pub prayer_city: String,
+    pub prayer_lat: f64,
+    pub prayer_lon: f64,
+    pub prayer_method: crate::prayer::PrayerMethod,
+    /// Asr at the Hanafi shadow (2× instead of 1×).
+    pub prayer_asr_hanafi: bool,
+    /// Prayer names in English instead of Arabic.
+    pub prayer_names_english: bool,
+    /// Remind before and at the prayer time.
+    pub prayer_notify: bool,
+    /// Minutes before the prayer for the early reminder (0 = off).
+    pub prayer_notify_before_mins: u32,
+    /// Play a chime with the reminder.
+    pub prayer_sound: bool,
     /// true = fixed-width search bar; false (default) = minimal pill that
     /// grows with the typed text.
     #[serde(default)]
@@ -771,6 +791,17 @@ impl Default for AppConfig {
             disk_style: DiskWidgetStyle::DrivePercent,
             disk_expanded_style: DiskExpandedStyle::DriveList,
             search_widget_enabled: true,
+            prayer_widget_enabled: false,
+            prayer_expand_mode: WidgetExpandMode::Expandable,
+            prayer_city: "开罗".to_string(),
+            prayer_lat: 30.0444,
+            prayer_lon: 31.2357,
+            prayer_method: crate::prayer::PrayerMethod::Egypt,
+            prayer_asr_hanafi: false,
+            prayer_names_english: false,
+            prayer_notify: true,
+            prayer_notify_before_mins: 15,
+            prayer_sound: true,
             search_fixed_mode: false,
             search_show_strip_icon: true,
             search_open_hint: true,
@@ -804,6 +835,7 @@ impl AppConfig {
             WidgetKind::FileRelay => self.file_relay_expand_mode,
             WidgetKind::Disk => self.disk_expand_mode,
             WidgetKind::Search => self.search_expand_mode,
+            WidgetKind::Prayer => self.prayer_expand_mode,
         }
     }
 
@@ -991,6 +1023,21 @@ impl AppConfig {
     }
 
     pub fn sanitize(&mut self) {
+        // Prayer times: a known city or valid coordinates, sane reminder.
+        if !self.prayer_lat.is_finite() || !self.prayer_lon.is_finite() {
+            self.prayer_lat = 30.0444;
+            self.prayer_lon = 31.2357;
+        }
+        self.prayer_lat = self.prayer_lat.clamp(-90.0, 90.0);
+        self.prayer_lon = self.prayer_lon.clamp(-180.0, 180.0);
+        if self.prayer_lat.abs() < 0.0001 && self.prayer_lon.abs() < 0.0001 {
+            self.prayer_lat = 30.0444;
+            self.prayer_lon = 31.2357;
+        }
+        self.prayer_notify_before_mins = self.prayer_notify_before_mins.min(120);
+        if self.prayer_city.trim().is_empty() {
+            self.prayer_city = "开罗".to_string();
+        }
         // Lyric source order: every source once, unknown ones dropped.
         let mut order: Vec<LyricSource> = Vec::with_capacity(LyricSource::ALL.len());
         for &src in &self.lyric_source_order {
@@ -1259,6 +1306,7 @@ impl AppConfig {
             WidgetKind::FileRelay => self.file_relay_widget_enabled,
             WidgetKind::Disk => self.disk_widget_enabled,
             WidgetKind::Search => self.search_widget_enabled,
+            WidgetKind::Prayer => self.prayer_widget_enabled,
         }
     }
 
@@ -1275,6 +1323,7 @@ impl AppConfig {
             WidgetKind::FileRelay => self.file_relay_widget_enabled = enabled,
             WidgetKind::Disk => self.disk_widget_enabled = enabled,
             WidgetKind::Search => self.search_widget_enabled = enabled,
+            WidgetKind::Prayer => self.prayer_widget_enabled = enabled,
         }
         if enabled {
             if !self.widget_order.contains(&kind) {
@@ -1497,7 +1546,8 @@ mod tests {
                 WidgetKind::Disk,
                 WidgetKind::Search,
                 WidgetKind::FileRelay,
-                WidgetKind::Clipboard
+                WidgetKind::Clipboard,
+                WidgetKind::Prayer
             ]
         );
         cfg.set_widget_enabled(WidgetKind::Resource, true);

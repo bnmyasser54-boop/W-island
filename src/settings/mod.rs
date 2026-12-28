@@ -100,6 +100,9 @@ const BRAND_VER_PILL_H: f32 = 15.0;
 pub const SETTINGS_TELEMETRY_TIMER_ID: usize = 10;
 pub const SETTINGS_SIDEBAR_TIMER_ID: usize = 11;
 
+/// Minutes before a prayer for the early reminder (0 = off).
+pub const PRAYER_BEFORE_PRESETS: [u32; 8] = [0, 5, 10, 15, 20, 30, 45, 60];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General = 4,
@@ -118,6 +121,7 @@ pub enum SettingsTab {
     WidgetFileRelay = 13,
     WidgetDisk = 14,
     WidgetSearch = 15,
+    WidgetPrayer = 16,
 }
 
 const EXPAND_DELAY_PRESETS_MS: [u32; 8] = [0, 50, 100, 150, 200, 300, 500, 800];
@@ -196,6 +200,9 @@ pub enum DropdownKind {
     MediaKeptWidgets,
     Language,
     UiFont,
+    PrayerCity,
+    PrayerMethod,
+    PrayerNotifyBefore,
 }
 
 impl DropdownKind {
@@ -254,6 +261,26 @@ impl DropdownKind {
                 "逐句轮播",
             ],
             Self::WordKaraokeStyle => &["经典", "Soft", "Aeri"],
+            Self::PrayerCity => crate::prayer::CITY_NAMES,
+            Self::PrayerMethod => &[
+                "穆斯林世界联盟",
+                "北美伊斯兰协会",
+                "埃及总调查局",
+                "乌姆古拉 (麦加)",
+                "卡拉奇大学",
+                "迪拜",
+                "土耳其宗教事务局",
+            ],
+            Self::PrayerNotifyBefore => &[
+                "关闭",
+                "提前 5 分钟",
+                "提前 10 分钟",
+                "提前 15 分钟",
+                "提前 20 分钟",
+                "提前 30 分钟",
+                "提前 45 分钟",
+                "提前 60 分钟",
+            ],
             Self::WeatherProvider => &[
                 "Open-Meteo 免费",
                 "和风天气",
@@ -431,6 +458,18 @@ impl DropdownKind {
                 LyricTransition::SlideWaveScale => 5,
                 LyricTransition::LineCarousel => 6,
             },
+            Self::PrayerCity => crate::prayer::CITIES
+                .iter()
+                .position(|c| c.name_zh == cfg.prayer_city)
+                .unwrap_or(0),
+            Self::PrayerMethod => crate::prayer::PrayerMethod::ALL
+                .iter()
+                .position(|&m| m == cfg.prayer_method)
+                .unwrap_or(0),
+            Self::PrayerNotifyBefore => PRAYER_BEFORE_PRESETS
+                .iter()
+                .position(|&m| m == cfg.prayer_notify_before_mins)
+                .unwrap_or(3),
             Self::WordKaraokeStyle => match cfg.word_karaoke_style {
                 crate::config::WordKaraokeStyle::Classic => 0,
                 crate::config::WordKaraokeStyle::Soft => 1,
@@ -758,6 +797,32 @@ impl DropdownKind {
                     cfg.lyric_transition = v;
                     cfg.lyric_transition_fallback = v;
                     return true;
+                }
+            }
+            Self::PrayerCity => {
+                if let Some(city) = crate::prayer::CITIES.get(idx) {
+                    if cfg.prayer_city != city.name_zh {
+                        cfg.prayer_city = city.name_zh.to_string();
+                        cfg.prayer_lat = city.lat;
+                        cfg.prayer_lon = city.lon;
+                        return true;
+                    }
+                }
+            }
+            Self::PrayerMethod => {
+                if let Some(&m) = crate::prayer::PrayerMethod::ALL.get(idx) {
+                    if cfg.prayer_method != m {
+                        cfg.prayer_method = m;
+                        return true;
+                    }
+                }
+            }
+            Self::PrayerNotifyBefore => {
+                if let Some(&m) = PRAYER_BEFORE_PRESETS.get(idx) {
+                    if cfg.prayer_notify_before_mins != m {
+                        cfg.prayer_notify_before_mins = m;
+                        return true;
+                    }
                 }
             }
             Self::WordKaraokeStyle => {
@@ -1185,6 +1250,14 @@ pub enum ResetField {
     SearchCardWidth,
     SearchCardHeight,
     SearchShowSites,
+    PrayerWidgetEnabled,
+    PrayerCity,
+    PrayerMethod,
+    PrayerAsrHanafi,
+    PrayerNamesEnglish,
+    PrayerNotify,
+    PrayerNotifyBefore,
+    PrayerSound,
 }
 
 impl ResetField {
@@ -1282,6 +1355,23 @@ impl ResetField {
                     && cfg.lyric_transition != def.lyric_transition
             }
             Self::WordKaraokeStyle => cfg.word_karaoke_style != def.word_karaoke_style,
+            Self::PrayerWidgetEnabled => {
+                cfg.prayer_widget_enabled != def.prayer_widget_enabled
+                    || cfg.prayer_expand_mode != def.prayer_expand_mode
+            }
+            Self::PrayerCity => {
+                cfg.prayer_city != def.prayer_city
+                    || (cfg.prayer_lat - def.prayer_lat).abs() > 0.001
+                    || (cfg.prayer_lon - def.prayer_lon).abs() > 0.001
+            }
+            Self::PrayerMethod => cfg.prayer_method != def.prayer_method,
+            Self::PrayerAsrHanafi => cfg.prayer_asr_hanafi != def.prayer_asr_hanafi,
+            Self::PrayerNamesEnglish => cfg.prayer_names_english != def.prayer_names_english,
+            Self::PrayerNotify => cfg.prayer_notify != def.prayer_notify,
+            Self::PrayerNotifyBefore => {
+                cfg.prayer_notify_before_mins != def.prayer_notify_before_mins
+            }
+            Self::PrayerSound => cfg.prayer_sound != def.prayer_sound,
             Self::ExpandTrigger => {
                 cfg.expand_trigger != def.expand_trigger || cfg.expand_delay_ms != def.expand_delay_ms
             }
@@ -1519,6 +1609,23 @@ impl ResetField {
                 cfg.lyric_transition = def.lyric_transition;
             }
             Self::WordKaraokeStyle => cfg.word_karaoke_style = def.word_karaoke_style,
+            Self::PrayerWidgetEnabled => {
+                cfg.set_widget_enabled(WidgetKind::Prayer, def.prayer_widget_enabled);
+                cfg.prayer_expand_mode = def.prayer_expand_mode;
+            }
+            Self::PrayerCity => {
+                cfg.prayer_city = def.prayer_city.clone();
+                cfg.prayer_lat = def.prayer_lat;
+                cfg.prayer_lon = def.prayer_lon;
+            }
+            Self::PrayerMethod => cfg.prayer_method = def.prayer_method,
+            Self::PrayerAsrHanafi => cfg.prayer_asr_hanafi = def.prayer_asr_hanafi,
+            Self::PrayerNamesEnglish => cfg.prayer_names_english = def.prayer_names_english,
+            Self::PrayerNotify => cfg.prayer_notify = def.prayer_notify,
+            Self::PrayerNotifyBefore => {
+                cfg.prayer_notify_before_mins = def.prayer_notify_before_mins
+            }
+            Self::PrayerSound => cfg.prayer_sound = def.prayer_sound,
             Self::ExpandTrigger => {
                 cfg.expand_trigger = def.expand_trigger;
                 cfg.expand_delay_ms = def.expand_delay_ms;
@@ -1652,6 +1759,7 @@ impl ResetField {
             Self::DiskExpandedStyle => cfg.disk_expanded_style = def.disk_expanded_style,
             Self::SearchWidgetEnabled => {
                 cfg.set_widget_enabled(WidgetKind::Search, def.search_widget_enabled);
+                cfg.set_widget_enabled(WidgetKind::Prayer, def.prayer_widget_enabled);
                 cfg.search_expand_mode = def.search_expand_mode;
             }
             Self::SearchFixedMode => cfg.search_fixed_mode = def.search_fixed_mode,
@@ -1772,6 +1880,11 @@ pub enum ControlId {
     SliderSearchCardWidth,
     SliderSearchCardHeight,
     ToggleSearchShowSites,
+    TogglePrayerWidget,
+    TogglePrayerAsrHanafi,
+    TogglePrayerNamesEnglish,
+    TogglePrayerNotify,
+    TogglePrayerSound,
     SearchSiteDelete(usize),
     SearchSiteEdit(usize),
     SearchSiteDefault(usize),
@@ -2664,6 +2777,7 @@ impl SettingsWindow {
             Some(ControlId::Nav(SettingsTab::WidgetFileRelay)) => Some(WidgetKind::FileRelay),
             Some(ControlId::Nav(SettingsTab::WidgetDisk)) => Some(WidgetKind::Disk),
             Some(ControlId::Nav(SettingsTab::WidgetSearch)) => Some(WidgetKind::Search),
+            Some(ControlId::Nav(SettingsTab::WidgetPrayer)) => Some(WidgetKind::Prayer),
             _ => None,
         }
     }
@@ -3576,6 +3690,28 @@ impl SettingsWindow {
                 );
                 SettingsAction::ConfigChanged
             }
+            ControlId::TogglePrayerWidget => {
+                let next = !cfg.prayer_widget_enabled;
+                cfg.set_widget_enabled(WidgetKind::Prayer, next);
+                logger::info("SETTINGS", &format!("Prayer widget -> {}", next));
+                SettingsAction::ConfigChanged
+            }
+            ControlId::TogglePrayerAsrHanafi => {
+                cfg.prayer_asr_hanafi = !cfg.prayer_asr_hanafi;
+                SettingsAction::ConfigChanged
+            }
+            ControlId::TogglePrayerNamesEnglish => {
+                cfg.prayer_names_english = !cfg.prayer_names_english;
+                SettingsAction::ConfigChanged
+            }
+            ControlId::TogglePrayerNotify => {
+                cfg.prayer_notify = !cfg.prayer_notify;
+                SettingsAction::ConfigChanged
+            }
+            ControlId::TogglePrayerSound => {
+                cfg.prayer_sound = !cfg.prayer_sound;
+                SettingsAction::ConfigChanged
+            }
             ControlId::BtnSearchHistoryClear => {
                 cfg.search_history.clear();
                 cfg.save();
@@ -4077,7 +4213,8 @@ impl SettingsWindow {
                 | SettingsTab::WidgetAiQuota
                 | SettingsTab::WidgetFileRelay
                 | SettingsTab::WidgetDisk
-                | SettingsTab::WidgetSearch => {
+                | SettingsTab::WidgetSearch
+                | SettingsTab::WidgetPrayer => {
                     let kind = match tab {
                         SettingsTab::WidgetResource => WidgetKind::Resource,
                         SettingsTab::WidgetNetwork => WidgetKind::Network,
@@ -4089,6 +4226,7 @@ impl SettingsWindow {
                         SettingsTab::WidgetFileRelay => WidgetKind::FileRelay,
                         SettingsTab::WidgetDisk => WidgetKind::Disk,
                         SettingsTab::WidgetSearch => WidgetKind::Search,
+                        SettingsTab::WidgetPrayer => WidgetKind::Prayer,
                         _ => WidgetKind::AiQuota,
                     };
                     5 + cfg.sidebar_order.iter().position(|k| *k == kind).unwrap_or(kind.index())
@@ -4107,7 +4245,7 @@ impl SettingsWindow {
             if r.y + r.h <= 48.0 || r.y >= SETTINGS_H_DIP - 10.0 { continue; }
             fill_rr(&self.dc, r, 6.0, if self.hovered == Some(ControlId::SearchResult(*index)) { theme.hover_bg } else { theme.card_bg });
             draw_text_s(&self.dc, title, &self.fmt_row_title, Rect { x: r.x + 12.0, y: r.y + 4.0, w: r.w - 24.0, h: 22.0 }, theme.text_primary);
-            let page = match tab { SettingsTab::General => "通用设置", SettingsTab::Appearance => "外观与材质", SettingsTab::Media => "媒体与待机", SettingsTab::Layout => "布局与交互", SettingsTab::About => "性能与关于", SettingsTab::WidgetResource => "资源监控", SettingsTab::WidgetNetwork => "网络监控", SettingsTab::WidgetWeather => "实时天气", SettingsTab::WidgetClipboard => "剪贴板", SettingsTab::WidgetBattery => "设备电量", SettingsTab::WidgetCalendar => "日历日程", SettingsTab::WidgetClock => "时钟计时", SettingsTab::WidgetAiQuota => "Agent 监控", SettingsTab::WidgetFileRelay => "文件中转站", SettingsTab::WidgetDisk => "磁盘空间", SettingsTab::WidgetSearch => "搜索" };
+            let page = match tab { SettingsTab::General => "通用设置", SettingsTab::Appearance => "外观与材质", SettingsTab::Media => "媒体与待机", SettingsTab::Layout => "布局与交互", SettingsTab::About => "性能与关于", SettingsTab::WidgetResource => "资源监控", SettingsTab::WidgetNetwork => "网络监控", SettingsTab::WidgetWeather => "实时天气", SettingsTab::WidgetClipboard => "剪贴板", SettingsTab::WidgetBattery => "设备电量", SettingsTab::WidgetCalendar => "日历日程", SettingsTab::WidgetClock => "时钟计时", SettingsTab::WidgetAiQuota => "Agent 监控", SettingsTab::WidgetFileRelay => "文件中转站", SettingsTab::WidgetDisk => "磁盘空间", SettingsTab::WidgetSearch => "搜索", SettingsTab::WidgetPrayer => "礼拜时间" };
             draw_text_s(&self.dc, &format!("{} · {}", crate::i18n::tr(page), crate::i18n::tr(desc)), &self.fmt_row_sub, Rect { x: r.x + 12.0, y: r.y + 27.0, w: r.w - 24.0, h: 20.0 }, theme.text_muted);
             self.zones.push(HitZone { id: ControlId::SearchResult(*index), rect: Rect { y: r.y.max(48.0), h: (r.y+r.h).min(SETTINGS_H_DIP-10.0)-r.y.max(48.0), ..r } });
         }
@@ -4170,6 +4308,7 @@ impl SettingsWindow {
                 WidgetKind::FileRelay => (SettingsTab::WidgetFileRelay, IconKind::Folder),
                 WidgetKind::Disk => (SettingsTab::WidgetDisk, IconKind::HardDrive),
                 WidgetKind::Search => (SettingsTab::WidgetSearch, IconKind::Search),
+                WidgetKind::Prayer => (SettingsTab::WidgetPrayer, IconKind::Sun),
             };
             let lifted = self.sidebar.floating == Some(kind) && self.sidebar.lift > 0.0;
             let nr = Rect { x: RAIL_ITEM_X, y: self.sidebar.y[kind.index()], w: RAIL_ITEM_W, h: sidebar::ROW_H };
@@ -4535,6 +4674,9 @@ impl SettingsWindow {
                 }
                 SettingsTab::WidgetSearch => {
                     self.render_search_widget_tab(content_x, content_w, cfg, &theme);
+                }
+                SettingsTab::WidgetPrayer => {
+                    self.render_prayer_widget_tab(content_x, content_w, cfg, &theme);
                 }
             }
 
@@ -9256,6 +9398,231 @@ impl SettingsWindow {
         self.render_widget_order_card(cx, y, cw, WidgetKind::FileRelay, cfg, theme);
         self.max_scroll_y = 0.0;
         self.scroll_y = 0.0;
+    }
+
+    fn render_prayer_widget_tab(
+        &mut self,
+        cx: f32,
+        cw: f32,
+        cfg: &AppConfig,
+        theme: &Theme,
+    ) {
+        draw_text_s(
+            &self.dc,
+            "礼拜时间",
+            &self.fmt_page_title,
+            Rect { x: cx, y: 12.0, w: cw, h: 28.0 },
+            theme.text_primary,
+        );
+
+        let row_h = 56.0;
+        let card1 = Rect { x: cx, y: 52.0, w: cw, h: row_h };
+        draw_card(&self.dc, card1, theme);
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            card1,
+            IconKind::Sun,
+            "开启礼拜时间",
+            "显示下一番礼拜的倒计时，并在礼拜前后提醒",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            88.0,
+        );
+        let toggle = Rect {
+            x: card1.x + card1.w - 78.0,
+            y: card1.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        self.zones.push(HitZone { id: ControlId::TogglePrayerWidget, rect: toggle });
+        draw_toggle(
+            &self.dc,
+            toggle,
+            cfg.prayer_widget_enabled,
+            self.hovered == Some(ControlId::TogglePrayerWidget),
+            theme,
+        );
+        self.push_reset_btn(card1, ResetField::PrayerWidgetEnabled, cfg, theme);
+
+        if !cfg.prayer_widget_enabled {
+            self.max_scroll_y = 0.0;
+            self.scroll_y = 0.0;
+            return;
+        }
+
+        let mut y = card1.y + card1.h + 12.0;
+        let group = Rect { x: cx, y, w: cw, h: row_h * 3.0 };
+        draw_card(&self.dc, group, theme);
+
+        let r0 = Rect { x: cx, y: group.y, w: cw, h: row_h };
+        self.draw_dropdown_row(
+            r0,
+            IconKind::City,
+            "城市",
+            "用来计算当地礼拜时间的城市",
+            DropdownKind::PrayerCity,
+            DropdownKind::PrayerCity.options()[DropdownKind::PrayerCity.selected_index(cfg)],
+            Some(ResetField::PrayerCity),
+            None,
+            cfg,
+            theme,
+        );
+        let r1 = Rect { x: cx, y: group.y + row_h, w: cw, h: row_h };
+        self.draw_dropdown_row(
+            r1,
+            IconKind::Metric,
+            "计算方法",
+            "不同机构使用的晨礼与宵礼太阳角度不同",
+            DropdownKind::PrayerMethod,
+            DropdownKind::PrayerMethod.options()[DropdownKind::PrayerMethod.selected_index(cfg)],
+            Some(ResetField::PrayerMethod),
+            None,
+            cfg,
+            theme,
+        );
+        let r2 = Rect { x: cx, y: group.y + row_h * 2.0, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            r2,
+            IconKind::Sun,
+            "晌礼影子倍数",
+            "哈乃斐学派：晌礼影子长度为两倍",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            88.0,
+        );
+        let tg2 = Rect {
+            x: r2.x + r2.w - 78.0,
+            y: r2.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        self.zones.push(HitZone { id: ControlId::TogglePrayerAsrHanafi, rect: tg2 });
+        draw_toggle(
+            &self.dc,
+            tg2,
+            cfg.prayer_asr_hanafi,
+            self.hovered == Some(ControlId::TogglePrayerAsrHanafi),
+            theme,
+        );
+        self.push_reset_btn(r2, ResetField::PrayerAsrHanafi, cfg, theme);
+
+        y = group.y + group.h + 12.0;
+        let group2 = Rect { x: cx, y, w: cw, h: row_h * 2.0 };
+        draw_card(&self.dc, group2, theme);
+
+        let r3 = Rect { x: cx, y: group2.y, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            r3,
+            IconKind::Globe,
+            "礼拜名称用英文",
+            "关闭时显示阿拉伯语名称（الفجر …）",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            88.0,
+        );
+        let tg3 = Rect {
+            x: r3.x + r3.w - 78.0,
+            y: r3.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        self.zones.push(HitZone { id: ControlId::TogglePrayerNamesEnglish, rect: tg3 });
+        draw_toggle(
+            &self.dc,
+            tg3,
+            cfg.prayer_names_english,
+            self.hovered == Some(ControlId::TogglePrayerNamesEnglish),
+            theme,
+        );
+        self.push_reset_btn(r3, ResetField::PrayerNamesEnglish, cfg, theme);
+
+        let r4 = Rect { x: cx, y: group2.y + row_h, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            r4,
+            IconKind::BellRing,
+            "到点提醒",
+            "礼拜时间到了时弹出提醒，并可播放提示音",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            88.0,
+        );
+        let tg4 = Rect {
+            x: r4.x + r4.w - 78.0,
+            y: r4.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        self.zones.push(HitZone { id: ControlId::TogglePrayerNotify, rect: tg4 });
+        draw_toggle(
+            &self.dc,
+            tg4,
+            cfg.prayer_notify,
+            self.hovered == Some(ControlId::TogglePrayerNotify),
+            theme,
+        );
+        self.push_reset_btn(r4, ResetField::PrayerNotify, cfg, theme);
+
+        if cfg.prayer_notify {
+            y = group2.y + group2.h + 12.0;
+            let group3 = Rect { x: cx, y, w: cw, h: row_h * 2.0 };
+            draw_card(&self.dc, group3, theme);
+            let r5 = Rect { x: cx, y: group3.y, w: cw, h: row_h };
+            self.draw_dropdown_row(
+                r5,
+                IconKind::Delay,
+                "提前提醒",
+                "在礼拜开始前多久提醒一次",
+                DropdownKind::PrayerNotifyBefore,
+                DropdownKind::PrayerNotifyBefore.options()
+                    [DropdownKind::PrayerNotifyBefore.selected_index(cfg)],
+                Some(ResetField::PrayerNotifyBefore),
+                None,
+                cfg,
+                theme,
+            );
+            let r6 = Rect { x: cx, y: group3.y + row_h, w: cw, h: row_h };
+            draw_setting_row_header(
+                &self.dc,
+                &mut self.svg,
+                r6,
+                IconKind::Volume,
+                "提示音",
+                "提醒时播放提示音（与闹钟铃声相同）",
+                theme,
+                &self.fmt_row_title,
+                &self.fmt_row_sub,
+                88.0,
+            );
+            let tg6 = Rect {
+                x: r6.x + r6.w - 78.0,
+                y: r6.y + (row_h - 20.0) * 0.5,
+                w: 38.0,
+                h: 20.0,
+            };
+            self.zones.push(HitZone { id: ControlId::TogglePrayerSound, rect: tg6 });
+            draw_toggle(
+                &self.dc,
+                tg6,
+                cfg.prayer_sound,
+                self.hovered == Some(ControlId::TogglePrayerSound),
+                theme,
+            );
+            self.push_reset_btn(r6, ResetField::PrayerSound, cfg, theme);
+            y = group3.y + group3.h;
+        }
+
+        self.max_scroll_y = (y + 20.0 - SETTINGS_H_DIP + 8.0).max(0.0);
     }
 
     fn render_disk_widget_tab(

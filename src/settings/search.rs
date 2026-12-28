@@ -606,6 +606,26 @@ pub(super) const ITEMS: &[(SettingsTab, &str, &str)] = &[
         "在展开的搜索卡片里显示站点列表（关闭后只留书签和最近搜索）",
     ),
     (SettingsTab::WidgetSearch, "组件排序", "灵动岛组件显示顺序"),
+    (
+        SettingsTab::WidgetPrayer,
+        "开启礼拜时间",
+        "显示下一番礼拜的倒计时，并在礼拜前后提醒",
+    ),
+    (
+        SettingsTab::WidgetPrayer,
+        "城市",
+        "用来计算当地礼拜时间的城市",
+    ),
+    (
+        SettingsTab::WidgetPrayer,
+        "计算方法",
+        "不同机构使用的晨礼与宵礼太阳角度不同",
+    ),
+    (
+        SettingsTab::WidgetPrayer,
+        "到点提醒",
+        "礼拜时间到了时弹出提醒，并可播放提示音",
+    ),
 ];
 
 pub(super) fn visible(cfg: &crate::config::AppConfig, tab: SettingsTab, title: &str) -> bool {

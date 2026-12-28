@@ -73,10 +73,11 @@ pub enum WidgetKind {
     FileRelay,
     Disk,
     Search,
+    Prayer,
 }
 
 impl WidgetKind {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Resource,
         Self::Network,
@@ -89,6 +90,7 @@ impl WidgetKind {
         Self::FileRelay,
         Self::Disk,
         Self::Search,
+        Self::Prayer,
     ];
     pub const DEFAULT_SIDEBAR_ORDER: [Self; Self::COUNT] = [
         Self::AiQuota,
@@ -100,6 +102,7 @@ impl WidgetKind {
         Self::Battery,
         Self::Disk,
         Self::Search,
+        Self::Prayer,
         Self::FileRelay,
         Self::Clipboard,
     ];
@@ -123,6 +126,7 @@ impl WidgetKind {
             Self::FileRelay => 8,
             Self::Disk => 9,
             Self::Search => 10,
+            Self::Prayer => 11,
         }
     }
 
@@ -139,6 +143,7 @@ impl WidgetKind {
             Self::FileRelay => "文件中转站",
             Self::Disk => "磁盘空间",
             Self::Search => "搜索",
+            Self::Prayer => "礼拜时间",
         }
     }
 }
@@ -559,6 +564,7 @@ pub struct WidgetSnapshot {
     pub battery: BatterySnapshot,
     pub calendar: CalendarSnapshot,
     pub clock: ClockSnapshot,
+    pub prayer: crate::prayer::PrayerSnapshot,
     pub ai_quota: AiQuotaSnapshot,
     pub file_relay: FileRelaySnapshot,
     pub disk: DiskSnapshot,
@@ -601,6 +607,7 @@ impl Default for WidgetSnapshot {
             battery: BatterySnapshot::default(),
             calendar: CalendarSnapshot::default(),
             clock: ClockSnapshot::default(),
+            prayer: crate::prayer::PrayerSnapshot::default(),
             ai_quota: AiQuotaSnapshot::default(),
             file_relay: FileRelaySnapshot::default(),
             disk: DiskSnapshot::default(),
@@ -631,6 +638,7 @@ pub struct WidgetMonitor {
     calendar_service: CalendarService,
     clock_service: ClockService,
     clock_active_tab: ClockTab,
+    prayer_minute: i64,
     ai_service: AiMonitorService,
     disk_service: DiskService,
     primed: bool,
@@ -661,6 +669,7 @@ impl WidgetMonitor {
             calendar_service: CalendarService::new(),
             clock_service: ClockService::new(),
             clock_active_tab: ClockTab::WorldClock,
+            prayer_minute: -1,
             ai_service: AiMonitorService::new(),
             disk_service: DiskService::new(),
             primed: false,
@@ -821,6 +830,30 @@ impl WidgetMonitor {
             false
         };
 
+        let prayer_changed = if cfg.prayer_widget_enabled || expanded_widget == Some(WidgetKind::Prayer) {
+            let minute = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| (d.as_secs() / 60) as i64)
+                .unwrap_or(0);
+            if self.prayer_minute != minute {
+                self.prayer_minute = minute;
+                self.snapshot.prayer = crate::prayer::snapshot_now(
+                    &cfg.prayer_city,
+                    cfg.prayer_lat,
+                    cfg.prayer_lon,
+                    cfg.prayer_method,
+                    cfg.prayer_asr_hanafi,
+                    cfg.prayer_names_english,
+                    cfg.use_24h_time,
+                );
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
         let disk_changed = if cfg.disk_widget_enabled {
             if self.disk_service.poll(false) {
                 self.snapshot.disk = self.disk_service.snapshot().clone();
@@ -839,7 +872,7 @@ impl WidgetMonitor {
             self.clear_gpu_runtime(None);
             self.prev_net = None;
             self.primed = false;
-            return weather_changed || battery_changed || calendar_changed || clock_changed || ai_changed || disk_changed;
+            return weather_changed || battery_changed || calendar_changed || clock_changed || ai_changed || disk_changed || prayer_changed;
         }
 
         let now = Instant::now();
@@ -870,7 +903,7 @@ impl WidgetMonitor {
         let interval_ms = if self.primed { 1000 } else { 250 };
         if let Some(last) = self.last_sample_at {
             if now.duration_since(last).as_millis() < interval_ms {
-                return weather_changed || battery_changed || calendar_changed || clock_changed || ai_changed || disk_changed;
+                return weather_changed || battery_changed || calendar_changed || clock_changed || ai_changed || disk_changed || prayer_changed;
             }
         }
 
@@ -1854,6 +1887,7 @@ pub fn compute_widget_hit_rects(
         (WidgetKind::FileRelay, Rect::default()),
         (WidgetKind::Disk, Rect::default()),
         (WidgetKind::Search, Rect::default()),
+        (WidgetKind::Prayer, Rect::default()),
     ];
     let half_gap = WIDGET_ITEM_GAP * 0.5;
     for kind in WidgetKind::ALL {
@@ -1947,6 +1981,7 @@ pub fn is_widget_visible(cfg: &AppConfig, kind: WidgetKind) -> bool {
         WidgetKind::FileRelay => cfg.file_relay_widget_enabled,
         WidgetKind::Disk => cfg.disk_widget_enabled,
         WidgetKind::Search => cfg.search_widget_enabled && cfg.search_show_strip_icon,
+        WidgetKind::Prayer => cfg.prayer_widget_enabled,
     }
 }
 
@@ -2170,6 +2205,12 @@ pub fn measure_widget_width(
                 FileRelayCompactStyle::IconCount => 46.0,
                 FileRelayCompactStyle::IconOnly => 24.0,
             }
+        }
+        WidgetKind::Prayer => {
+            if !cfg.prayer_widget_enabled {
+                return 0.0;
+            }
+            68.0
         }
         WidgetKind::Disk => {
             if !cfg.disk_widget_enabled {
@@ -3207,6 +3248,26 @@ impl WidgetRenderer {
             }
         }
 
+        if is_widget_visible(cfg, WidgetKind::Prayer) {
+            let pr = &snap.prayer;
+            let label = if pr.valid {
+                format!("{} {}", pr.compact_name, pr.compact_time)
+            } else {
+                String::from("礼拜时间")
+            };
+            let mut key = font_gen.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ fnv_str(&label);
+            let idx = WidgetKind::Prayer.index();
+            if self.compact_w_cache[idx].0 == key {
+                out[idx] = self.compact_w_cache[idx].1;
+            } else {
+                let tw = self.measure_text_width(&label, &self.fmt_single_lead, 180.0).ceil();
+                let w = (tw + 16.0).clamp(44.0, 180.0);
+                key ^= 1;
+                self.compact_w_cache[idx] = (key, w);
+                out[idx] = w;
+            }
+        }
+
         if is_widget_visible(cfg, WidgetKind::AiQuota) {
             let now_epoch = current_unix_secs();
             let summary = snap.ai_quota.compact_summary(now_epoch);
@@ -3474,6 +3535,9 @@ impl WidgetRenderer {
                 WidgetKind::Search => {
                     self.draw_search_widget(dc, slot, is_dark, item_alpha);
                 }
+                WidgetKind::Prayer => {
+                    self.draw_prayer_widget(dc, brush, cfg, &snap.prayer, slot, is_dark, item_alpha);
+                }
             }
         }
 
@@ -3651,6 +3715,9 @@ impl WidgetRenderer {
                     search_layout,
                     search_card,
                 );
+            }
+            WidgetKind::Prayer => {
+                self.draw_expanded_prayer(dc, brush, cfg, &snap.prayer, pill, corner_r, is_dark, alpha, anim_time);
             }
         }
     }
@@ -4448,6 +4515,300 @@ impl WidgetRenderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// The sky of each prayer: (top, bottom) of the card's gradient.
+    fn prayer_palette(row: usize, is_dark: bool) -> ([f32; 3], [f32; 3]) {
+        if is_dark {
+            match row {
+                0 => ([0.13, 0.15, 0.36], [0.32, 0.26, 0.55]), // Fajr — dawn indigo
+                1 => ([0.36, 0.22, 0.30], [0.85, 0.48, 0.32]), // Sunrise
+                2 => ([0.10, 0.30, 0.55], [0.30, 0.62, 0.88]), // Dhuhr — midday blue
+                3 => ([0.14, 0.34, 0.42], [0.42, 0.66, 0.62]), // Asr — afternoon
+                4 => ([0.42, 0.16, 0.18], [0.92, 0.52, 0.30]), // Maghrib — sunset
+                _ => ([0.05, 0.07, 0.22], [0.16, 0.24, 0.52]), // Isha — night
+            }
+        } else {
+            match row {
+                0 => ([0.78, 0.80, 0.96], [0.90, 0.86, 0.98]),
+                1 => ([0.98, 0.88, 0.82], [1.0, 0.92, 0.80]),
+                2 => ([0.76, 0.87, 0.98], [0.90, 0.95, 1.0]),
+                3 => ([0.80, 0.93, 0.90], [0.93, 0.97, 0.92]),
+                4 => ([0.99, 0.86, 0.78], [1.0, 0.92, 0.84]),
+                _ => ([0.80, 0.83, 0.95], [0.88, 0.90, 0.98]),
+            }
+        }
+    }
+
+    fn draw_prayer_widget(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        brush: &ID2D1SolidColorBrush,
+        cfg: &AppConfig,
+        prayer: &crate::prayer::PrayerSnapshot,
+        slot: Rect,
+        is_dark: bool,
+        alpha: f32,
+    ) {
+        let cy = slot.y + slot.h * 0.5;
+        let fg = primary_text_color(is_dark, alpha);
+        if !prayer.valid {
+            self.draw_direct_text(
+                dc,
+                "礼拜时间",
+                &self.fmt_single_lead,
+                Rect { x: slot.x + 4.0, y: single_line_y(cy), w: (slot.w - 6.0).max(16.0), h: SINGLE_LINE_H },
+                brush,
+                fg,
+            );
+            return;
+        }
+        let (top, bot) = Self::prayer_palette(prayer.current_row, is_dark);
+        let dot = rgba(
+            (top[0] + bot[0]) * 0.5,
+            (top[1] + bot[1]) * 0.5,
+            (top[2] + bot[2]) * 0.5,
+            0.95 * alpha,
+        );
+        unsafe {
+            brush.SetColor(&dot);
+            dc.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: slot.x + 8.5, y: cy },
+                    radiusX: 3.2,
+                    radiusY: 3.2,
+                },
+                brush,
+            );
+        }
+        let label = format!("{} {}", prayer.compact_name, prayer.compact_time);
+        self.draw_direct_text(
+            dc,
+            &label,
+            &self.fmt_single_lead,
+            Rect { x: slot.x + 16.0, y: single_line_y(cy), w: (slot.w - 18.0).max(16.0), h: SINGLE_LINE_H },
+            brush,
+            fg,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_expanded_prayer(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        brush: &ID2D1SolidColorBrush,
+        cfg: &AppConfig,
+        prayer: &crate::prayer::PrayerSnapshot,
+        pill: Rect,
+        corner_r: f32,
+        is_dark: bool,
+        alpha: f32,
+        anim_time: f32,
+    ) {
+        // The card's sky follows the prayer whose time it is.
+        let (top, bot) = Self::prayer_palette(prayer.current_row, is_dark);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: pill.d2d(),
+            radiusX: corner_r,
+            radiusY: corner_r,
+        };
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: rgba(top[0], top[1], top[2], 0.94 * alpha) },
+            D2D1_GRADIENT_STOP { position: 1.0, color: rgba(bot[0], bot[1], bot[2], 0.94 * alpha) },
+        ];
+        unsafe {
+            if let Ok(sc) = ID2D1RenderTarget::CreateGradientStopCollection(
+                dc,
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: D2D_POINT_2F { x: pill.x, y: pill.y },
+                    endPoint: D2D_POINT_2F { x: pill.x + pill.w * 0.4, y: pill.y + pill.h },
+                };
+                if let Ok(lg) = dc.CreateLinearGradientBrush(&props, None, &sc) {
+                    dc.FillRoundedRectangle(&rr, &lg);
+                }
+            } else {
+                brush.SetColor(&stops[0].color);
+                dc.FillRoundedRectangle(&rr, brush);
+            }
+        }
+
+        let ink = if is_dark {
+            rgba(1.0, 1.0, 1.0, 0.98 * alpha)
+        } else {
+            rgba(0.08, 0.09, 0.12, 0.96 * alpha)
+        };
+        let ink_dim = if is_dark {
+            rgba(1.0, 1.0, 1.0, 0.70 * alpha)
+        } else {
+            rgba(0.08, 0.09, 0.12, 0.58 * alpha)
+        };
+        let pad_x = 14.0;
+        let inner_w = (pill.w - pad_x * 2.0).max(120.0);
+
+        if !prayer.valid {
+            self.draw_direct_text(
+                dc,
+                "正在计算礼拜时间",
+                &self.fmt_exp_center,
+                Rect { x: pill.x + pad_x, y: pill.y + pill.h * 0.5 - 8.0, w: inner_w, h: 16.0 },
+                brush,
+                ink_dim,
+            );
+            return;
+        }
+
+        // Header: title on the left, the city on the right.
+        self.draw_direct_text(
+            dc,
+            "礼拜时间",
+            &self.fmt_exp_hdr_bold,
+            Rect { x: pill.x + pad_x, y: pill.y + 9.0, w: inner_w * 0.5, h: 14.0 },
+            brush,
+            ink,
+        );
+        self.draw_direct_text(
+            dc,
+            &prayer.city,
+            &self.fmt_exp_right_sub,
+            Rect { x: pill.x + pad_x + inner_w * 0.5, y: pill.y + 10.0, w: inner_w * 0.5, h: 13.0 },
+            brush,
+            ink_dim,
+        );
+
+        // The next prayer: its name, its time and the countdown.
+        let next_name = crate::prayer::row_name(prayer.next_row, cfg.prayer_names_english);
+        self.draw_direct_text(
+            dc,
+            next_name,
+            &self.fmt_exp_card_num,
+            Rect { x: pill.x + pad_x, y: pill.y + 26.0, w: inner_w * 0.55, h: 24.0 },
+            brush,
+            ink,
+        );
+        let next_time = prayer.labels[prayer.next_row].clone();
+        self.draw_direct_text(
+            dc,
+            &next_time,
+            &self.fmt_exp_card_num,
+            Rect {
+                x: pill.x + pad_x + inner_w * 0.45,
+                y: pill.y + 26.0,
+                w: inner_w * 0.55,
+                h: 24.0,
+            },
+            brush,
+            ink,
+        );
+        let secs = prayer.seconds_to_next;
+        let cd = if secs >= 3600 {
+            format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+        } else {
+            format!("{:02}:{:02}", secs / 60, secs % 60)
+        };
+        let cd_text = if crate::i18n::is_english() {
+            format!("in {}", cd)
+        } else {
+            format!("还有 {}", cd)
+        };
+        self.draw_direct_text(
+            dc,
+            &cd_text,
+            &self.fmt_exp_tiny_left,
+            Rect { x: pill.x + pad_x, y: pill.y + 50.0, w: inner_w * 0.5, h: 12.0 },
+            brush,
+            ink_dim,
+        );
+
+        // The six rows along the bottom; the next one glows.
+        let col_w = inner_w / crate::prayer::PRAYER_ROWS as f32;
+        let rows_y = pill.y + pill.h - 40.0;
+        for row in 0..crate::prayer::PRAYER_ROWS {
+            let cx0 = pill.x + pad_x + col_w * row as f32;
+            let is_next = row == prayer.next_row;
+            if is_next {
+                let pulse = 0.5 + 0.5 * (anim_time * 2.2).sin();
+                let a = (0.16 + 0.10 * pulse) * alpha;
+                let hl = if is_dark {
+                    rgba(1.0, 1.0, 1.0, a)
+                } else {
+                    rgba(0.0, 0.0, 0.0, a * 0.6)
+                };
+                unsafe {
+                    brush.SetColor(&hl);
+                    dc.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: Rect {
+                                x: cx0 + 0.5,
+                                y: rows_y - 3.0,
+                                w: col_w - 1.0,
+                                h: 32.0,
+                            }
+                            .d2d(),
+                            radiusX: 8.0,
+                            radiusY: 8.0,
+                        },
+                        brush,
+                    );
+                }
+            }
+            let past = prayer.times[row] <= prayer.now_minutes && !is_next;
+            let col = if is_next {
+                ink
+            } else if past {
+                ink_dim
+            } else {
+                ink_dim
+            };
+            let name = crate::prayer::row_name(row, cfg.prayer_names_english);
+            self.draw_direct_text(
+                dc,
+                name,
+                &self.fmt_exp_tiny_center,
+                Rect { x: cx0, y: rows_y, w: col_w, h: 13.0 },
+                brush,
+                col,
+            );
+            let t = prayer.labels[row].clone();
+            self.draw_direct_text(
+                dc,
+                &t,
+                &self.fmt_exp_tiny_center,
+                Rect { x: cx0, y: rows_y + 14.0, w: col_w, h: 13.0 },
+                brush,
+                col,
+            );
+        }
+
+        // How far the current prayer's window has come.
+        let cur = prayer.times[prayer.current_row];
+        let nxt = if prayer.next_row == 0 {
+            prayer.times[0] + 1440.0
+        } else {
+            prayer.times[prayer.next_row]
+        };
+        let frac = if nxt > cur {
+            ((prayer.now_minutes - cur) / (nxt - cur)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.draw_luminous_hbar(
+            dc,
+            brush,
+            Rect {
+                x: pill.x + pad_x,
+                y: pill.y + pill.h - 8.0,
+                w: inner_w,
+                h: 4.0,
+            },
+            frac,
+            [(top[0] + 1.0) * 0.5, (top[1] + 1.0) * 0.5, (top[2] + 1.0) * 0.5],
+            is_dark,
+            alpha,
+        );
+    }
+
     fn draw_expanded_file_relay(
         &self,
         dc: &ID2D1DeviceContext5,

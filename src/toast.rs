@@ -47,8 +47,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, DestroyIcon, EnumWindows, GetForegroundWindow,
     GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, PrivateExtractIconsW,
-    SetForegroundWindow, ShowWindow, ASFW_ANY, GWL_EXSTYLE, GW_OWNER, HICON, SW_RESTORE,
-    SW_SHOWNORMAL, WM_APP, WS_EX_TOOLWINDOW,
+    SetForegroundWindow, ShowWindow, ASFW_ANY, GWL_EXSTYLE, GW_OWNER, HICON, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOWNORMAL, WM_APP, WS_EX_TOOLWINDOW,
 };
 
 use crate::config::ToastSound;
@@ -2228,7 +2228,15 @@ fn activate_desktop_media_window(aumid: &str, app_name: &str, title: &str) -> bo
         let _ = EnumWindows(Some(enum_proc), LPARAM((&mut ctx as *mut Find) as isize));
     }
     if let Some((hwnd, _)) = ctx.best {
-        unsafe { bring_window_to_foreground(hwnd) };
+        unsafe {
+            // Already in front? A second click sends it back down.
+            let fg = GetForegroundWindow();
+            if !fg.is_invalid() && fg == hwnd {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            } else {
+                bring_window_to_foreground(hwnd);
+            }
+        }
         return true;
     }
     false

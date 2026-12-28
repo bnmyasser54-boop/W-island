@@ -538,6 +538,8 @@ pub struct IslandWindow {
     outside_mouse_down: bool,
     hotkey_expanded_sticky: bool,
     audio_output_hint: Option<LyricHint>,
+    prayer_alerts: crate::prayer::PrayerAlerts,
+    prayer_alert_minute: i64,
     lyric_probe: std::sync::Arc<std::sync::Mutex<Vec<crate::lyrics::LyricSourceProbe>>>,
     lyric_probe_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     lyric_probe_track: String,
@@ -945,6 +947,8 @@ impl IslandWindow {
                 outside_mouse_down: false,
                 hotkey_expanded_sticky: false,
                 audio_output_hint: None,
+                prayer_alerts: crate::prayer::PrayerAlerts::default(),
+                prayer_alert_minute: -1,
                 lyric_probe: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 lyric_probe_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 lyric_probe_track: String::new(),
@@ -1083,6 +1087,71 @@ impl IslandWindow {
                 app_icon: None,
             });
         }
+    }
+
+    fn dispatch_due_prayer_alerts(&mut self, cfg: &AppConfig) {
+        if !cfg.prayer_widget_enabled || !cfg.prayer_notify {
+            return;
+        }
+        let minute = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| (d.as_secs() / 60) as i64)
+            .unwrap_or(0);
+        if self.prayer_alert_minute == minute {
+            return;
+        }
+        self.prayer_alert_minute = minute;
+        let Some(alert) = self.prayer_alerts.poll(
+            cfg.prayer_lat,
+            cfg.prayer_lon,
+            cfg.prayer_method,
+            cfg.prayer_asr_hanafi,
+            cfg.prayer_notify_before_mins,
+        ) else {
+            return;
+        };
+        let name = crate::prayer::row_name(alert.row, cfg.prayer_names_english);
+        let body = if crate::i18n::is_english() {
+            if alert.at_time {
+                format!("It's time for {} prayer", name)
+            } else {
+                format!("{} prayer in {} minutes", name, alert.minutes_before)
+            }
+        } else if alert.at_time {
+            format!("{} 礼拜时间到了", name)
+        } else {
+            format!("{} 礼拜还有 {} 分钟", name, alert.minutes_before)
+        };
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(3);
+        let now_label = unsafe {
+            let st = windows::Win32::System::SystemInformation::GetLocalTime();
+            format!("{:02}:{:02}", st.wHour, st.wMinute)
+        };
+        self.show_toast(ToastNotification {
+            id,
+            aumid: String::new(),
+            launch: String::new(),
+            activation_type: String::new(),
+            app_name: "礼拜时间".to_string(),
+            title: name.to_string(),
+            body,
+            time_label: now_label,
+            avatar: None,
+            avatar_circle: false,
+            app_icon: None,
+        });
+        if cfg.prayer_sound {
+            crate::alarm_audio::play_alarm_sound(
+                cfg.clock_alarm_ringtone,
+                &cfg.clock_alarm_custom_path,
+                cfg.clock_alarm_volume_percent,
+                false,
+            );
+        }
+        self.dirty = true;
     }
 
     fn dispatch_due_clock_alerts(&mut self, cfg: &AppConfig) {
@@ -2847,6 +2916,7 @@ impl IslandWindow {
         }
         self.dispatch_due_calendar_reminders(cfg);
         self.dispatch_due_clock_alerts(cfg);
+        self.dispatch_due_prayer_alerts(cfg);
 
         let mut pt = POINT::default();
         let mut wr = RECT::default();
@@ -4615,6 +4685,7 @@ impl IslandWindow {
                 crate::widgets::WidgetKind::FileRelay => cfg.file_relay_widget_enabled,
                 crate::widgets::WidgetKind::Disk => cfg.disk_widget_enabled,
                 crate::widgets::WidgetKind::Search => cfg.search_widget_enabled,
+                crate::widgets::WidgetKind::Prayer => cfg.prayer_widget_enabled,
             };
             if side_mode || !enabled || !cfg.can_page_widget(wk) {
                 self.expanded_target = crate::widgets::ExpandedTarget::Base;
@@ -4625,6 +4696,7 @@ impl IslandWindow {
         }
         self.dispatch_due_calendar_reminders(cfg);
         self.dispatch_due_clock_alerts(cfg);
+        self.dispatch_due_prayer_alerts(cfg);
         let standalone_widgets = widgets_visible
             && !media.has_session
             && !self.xiaoyu.is_visible()
