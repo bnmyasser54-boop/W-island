@@ -1708,17 +1708,17 @@ impl IslandRenderer {
             // Outgoing: rises, shrinks and fades (lyric-style).
             let out_ease = 1.0 - (-6.0 * (t * trans_dur)).exp();
             let out_alpha = 1.0 - smoothstep(0.0, 0.55, t);
-            let prev_bmp = if self.search_icon_prev_glyph {
+            let prev_bmp_owned = if self.search_icon_prev_glyph {
                 None
             } else {
-                self.search_icon_prev_bitmap.as_ref()
+                self.search_icon_prev_bitmap.clone()
             };
             self.draw_search_icon_layer(
                 dc,
                 icon_center,
                 icon_size,
                 is_dark,
-                prev_bmp,
+                prev_bmp_owned.as_ref(),
                 out_alpha,
                 0.0,
                 -7.0 * out_ease,
