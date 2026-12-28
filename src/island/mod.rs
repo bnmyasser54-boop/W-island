@@ -540,6 +540,7 @@ pub struct IslandWindow {
     audio_output_hint: Option<LyricHint>,
     prayer_alerts: crate::prayer::PrayerAlerts,
     prayer_alert_minute: i64,
+    toast_force_comet: bool,
     lyric_probe: std::sync::Arc<std::sync::Mutex<Vec<crate::lyrics::LyricSourceProbe>>>,
     lyric_probe_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     lyric_probe_track: String,
@@ -949,6 +950,7 @@ impl IslandWindow {
                 audio_output_hint: None,
                 prayer_alerts: crate::prayer::PrayerAlerts::default(),
                 prayer_alert_minute: -1,
+                toast_force_comet: false,
                 lyric_probe: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 lyric_probe_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 lyric_probe_track: String::new(),
@@ -1051,6 +1053,7 @@ impl IslandWindow {
 
     pub fn show_toast(&mut self, notif: ToastNotification) {
         let now = Instant::now();
+        self.toast_force_comet = false;
         self.active_toast = Some(notif);
         self.toast_started_at = Some(now);
         self.toast_expires_at = Some(now + Duration::from_secs(5));
@@ -1090,24 +1093,35 @@ impl IslandWindow {
     }
 
     fn dispatch_due_prayer_alerts(&mut self, cfg: &AppConfig) {
-        if !cfg.prayer_widget_enabled || !cfg.prayer_notify {
-            return;
-        }
-        let minute = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| (d.as_secs() / 60) as i64)
-            .unwrap_or(0);
-        if self.prayer_alert_minute == minute {
-            return;
-        }
-        self.prayer_alert_minute = minute;
-        let Some(alert) = self.prayer_alerts.poll(
-            cfg.prayer_lat,
-            cfg.prayer_lon,
-            cfg.prayer_method,
-            cfg.prayer_asr_hanafi,
-            cfg.prayer_notify_before_mins,
-        ) else {
+        let test = crate::prayer::take_test();
+        let alert = if test {
+            let next_row = self.widget_monitor.snapshot().prayer.next_row;
+            Some(crate::prayer::PrayerAlert {
+                row: next_row,
+                at_time: true,
+                minutes_before: 0,
+            })
+        } else {
+            if !cfg.prayer_widget_enabled || !cfg.prayer_notify {
+                return;
+            }
+            let minute = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| (d.as_secs() / 60) as i64)
+                .unwrap_or(0);
+            if self.prayer_alert_minute == minute {
+                return;
+            }
+            self.prayer_alert_minute = minute;
+            self.prayer_alerts.poll(
+                cfg.prayer_lat,
+                cfg.prayer_lon,
+                cfg.prayer_method,
+                cfg.prayer_asr_hanafi,
+                &cfg.prayer_reminders,
+            )
+        };
+        let Some(alert) = alert else {
             return;
         };
         let name = crate::prayer::row_name(alert.row, cfg.prayer_names_english);
@@ -1143,11 +1157,14 @@ impl IslandWindow {
             avatar_circle: false,
             app_icon: None,
         });
+        if cfg.prayer_alert_style == crate::prayer::PrayerAlertStyle::Comet {
+            self.toast_force_comet = true;
+        }
         if cfg.prayer_sound {
             crate::alarm_audio::play_alarm_sound(
-                cfg.clock_alarm_ringtone,
-                &cfg.clock_alarm_custom_path,
-                cfg.clock_alarm_volume_percent,
+                cfg.prayer_ringtone,
+                "",
+                cfg.prayer_volume_percent,
                 false,
             );
         }
@@ -4932,7 +4949,7 @@ impl IslandWindow {
         self.dirty |= was_morph_active && !morph_active;
         let toast_comet_progress = if self.active_toast.is_some()
             && self.motion_enabled
-            && cfg.toast_comet_border
+            && (cfg.toast_comet_border || self.toast_force_comet)
             && !cfg.performance_mode
         {
             self.toast_started_at.map(|started| {

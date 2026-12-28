@@ -2647,6 +2647,23 @@ impl IslandRenderer {
         pill: Rect,
     ) {
         let is_dark = cfg.is_dark_effective();
+        // A prayer reminder in the glow style gets a soft accent halo.
+        if notif.app_name == "礼拜时间"
+            && cfg.prayer_alert_style == crate::prayer::PrayerAlertStyle::Glow
+        {
+            let acc = self.accent_rgb;
+            let rr = D2D1_ROUNDED_RECT {
+                rect: pill.d2d(),
+                radiusX: (pill.h * 0.5).min(24.0),
+                radiusY: (pill.h * 0.5).min(24.0),
+            };
+            unsafe {
+                for (w, a) in [(10.0, 0.07), (6.0, 0.14), (2.4, 0.55)] {
+                    self.solid_brush.SetColor(&rgba(acc[0], acc[1], acc[2], a));
+                    dc.DrawRoundedRectangle(&rr, &self.solid_brush, w, None);
+                }
+            }
+        }
         let icon_size = 36.0;
         let icon_rect = Rect {
             x: pill.x + 10.0,

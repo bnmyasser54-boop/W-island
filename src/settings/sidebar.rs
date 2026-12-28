@@ -15,7 +15,20 @@ pub(super) struct Sidebar {
     pub floating: Option<WidgetKind>,
     pub dragging: bool,
     pub lift: f32,
+    /// Row spacing of the widget group: shrinks so every widget fits the
+    /// window's height.
+    feat_step: f32,
     grab: f32,
+}
+
+/// Row spacing for `count` widget rows that fits above the window's bottom.
+fn feature_step(count: usize) -> f32 {
+    let avail = super::SETTINGS_H_DIP - FEATURE_TOP - ROW_H - 8.0;
+    if count <= 1 {
+        STEP
+    } else {
+        STEP.min(avail / (count - 1) as f32).max(ROW_H + 1.0)
+    }
 }
 
 impl Sidebar {
@@ -33,12 +46,17 @@ impl Sidebar {
         let mut y = [0.0; WidgetKind::COUNT];
         let mut relay_i = 0usize;
         let mut feat_i = 0usize;
+        let feat_count = normalized
+            .iter()
+            .filter(|k| !k.is_relay_section())
+            .count();
+        let feat_step = feature_step(feat_count);
         for &kind in &normalized {
             if kind.is_relay_section() {
                 y[kind.index()] = RELAY_TOP + relay_i as f32 * STEP;
                 relay_i += 1;
             } else {
-                y[kind.index()] = FEATURE_TOP + feat_i as f32 * STEP;
+                y[kind.index()] = FEATURE_TOP + feat_i as f32 * feat_step;
                 feat_i += 1;
             }
         }
@@ -49,6 +67,7 @@ impl Sidebar {
             floating: None,
             dragging: false,
             lift: 0.0,
+            feat_step,
             grab: 0.0,
         }
     }
@@ -74,10 +93,11 @@ impl Sidebar {
             return;
         }
         let top = if is_relay { RELAY_TOP } else { FEATURE_TOP };
+        let step = if is_relay { STEP } else { self.feat_step };
         let max_slot = group_positions.len() - 1;
-        let y = (pointer - self.grab).clamp(top, top + max_slot as f32 * STEP);
+        let y = (pointer - self.grab).clamp(top, top + max_slot as f32 * step);
         self.y[kind.index()] = y;
-        let target_slot = (((y - top) / STEP).round() as usize).min(max_slot);
+        let target_slot = (((y - top) / step).round() as usize).min(max_slot);
         let old_group_slot = group_positions
             .iter()
             .position(|&pos| self.order[pos] == kind)
@@ -116,7 +136,7 @@ impl Sidebar {
                 relay_i += 1;
                 ty
             } else {
-                let ty = FEATURE_TOP + feat_i as f32 * STEP;
+                let ty = FEATURE_TOP + feat_i as f32 * self.feat_step;
                 feat_i += 1;
                 ty
             };

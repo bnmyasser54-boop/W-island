@@ -100,8 +100,6 @@ const BRAND_VER_PILL_H: f32 = 15.0;
 pub const SETTINGS_TELEMETRY_TIMER_ID: usize = 10;
 pub const SETTINGS_SIDEBAR_TIMER_ID: usize = 11;
 
-/// Minutes before a prayer for the early reminder (0 = off).
-pub const PRAYER_BEFORE_PRESETS: [u32; 8] = [0, 5, 10, 15, 20, 30, 45, 60];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -202,7 +200,11 @@ pub enum DropdownKind {
     UiFont,
     PrayerCity,
     PrayerMethod,
-    PrayerNotifyBefore,
+    PrayerExpandMode,
+    PrayerDisplayMode,
+    PrayerAlertStyle,
+    PrayerSound,
+    PrayerVolume,
 }
 
 impl DropdownKind {
@@ -271,16 +273,11 @@ impl DropdownKind {
                 "迪拜",
                 "土耳其宗教事务局",
             ],
-            Self::PrayerNotifyBefore => &[
-                "关闭",
-                "提前 5 分钟",
-                "提前 10 分钟",
-                "提前 15 分钟",
-                "提前 20 分钟",
-                "提前 30 分钟",
-                "提前 45 分钟",
-                "提前 60 分钟",
-            ],
+            Self::PrayerExpandMode => &["可展开", "仅翻页", "不交互"],
+            Self::PrayerDisplayMode => &["礼拜时间", "剩余时间", "交替显示"],
+            Self::PrayerAlertStyle => &["经典", "彗星边框", "光晕"],
+            Self::PrayerSound => &["晨光", "晶铃", "竖琴", "柔和"],
+            Self::PrayerVolume => &["10%", "25%", "50%", "75%", "100%"],
             Self::WeatherProvider => &[
                 "Open-Meteo 免费",
                 "和风天气",
@@ -466,10 +463,26 @@ impl DropdownKind {
                 .iter()
                 .position(|&m| m == cfg.prayer_method)
                 .unwrap_or(0),
-            Self::PrayerNotifyBefore => PRAYER_BEFORE_PRESETS
+            Self::PrayerExpandMode => WidgetExpandMode::ALL
                 .iter()
-                .position(|&m| m == cfg.prayer_notify_before_mins)
-                .unwrap_or(3),
+                .position(|&m| m == cfg.prayer_expand_mode)
+                .unwrap_or(0),
+            Self::PrayerDisplayMode => crate::prayer::PrayerDisplayMode::ALL
+                .iter()
+                .position(|&m| m == cfg.prayer_display_mode)
+                .unwrap_or(0),
+            Self::PrayerAlertStyle => crate::prayer::PrayerAlertStyle::ALL
+                .iter()
+                .position(|&m| m == cfg.prayer_alert_style)
+                .unwrap_or(0),
+            Self::PrayerSound => crate::prayer::PRAYER_RINGTONES
+                .iter()
+                .position(|&r| r == cfg.prayer_ringtone)
+                .unwrap_or(1),
+            Self::PrayerVolume => [10u32, 25, 50, 75, 100]
+                .iter()
+                .position(|&v| v == cfg.prayer_volume_percent)
+                .unwrap_or(2),
             Self::WordKaraokeStyle => match cfg.word_karaoke_style {
                 crate::config::WordKaraokeStyle::Classic => 0,
                 crate::config::WordKaraokeStyle::Soft => 1,
@@ -817,10 +830,56 @@ impl DropdownKind {
                     }
                 }
             }
-            Self::PrayerNotifyBefore => {
-                if let Some(&m) = PRAYER_BEFORE_PRESETS.get(idx) {
-                    if cfg.prayer_notify_before_mins != m {
-                        cfg.prayer_notify_before_mins = m;
+            Self::PrayerExpandMode => {
+                if let Some(&v) = WidgetExpandMode::ALL.get(idx) {
+                    if cfg.prayer_expand_mode != v {
+                        cfg.prayer_expand_mode = v;
+                        return true;
+                    }
+                }
+            }
+            Self::PrayerDisplayMode => {
+                if let Some(&v) = crate::prayer::PrayerDisplayMode::ALL.get(idx) {
+                    if cfg.prayer_display_mode != v {
+                        cfg.prayer_display_mode = v;
+                        return true;
+                    }
+                }
+            }
+            Self::PrayerAlertStyle => {
+                if let Some(&v) = crate::prayer::PrayerAlertStyle::ALL.get(idx) {
+                    if cfg.prayer_alert_style != v {
+                        cfg.prayer_alert_style = v;
+                        crate::prayer::request_test();
+                        return true;
+                    }
+                }
+            }
+            Self::PrayerSound => {
+                if let Some(&v) = crate::prayer::PRAYER_RINGTONES.get(idx) {
+                    if cfg.prayer_ringtone != v {
+                        cfg.prayer_ringtone = v;
+                        crate::alarm_audio::play_alarm_sound(
+                            cfg.prayer_ringtone,
+                            "",
+                            cfg.prayer_volume_percent,
+                            false,
+                        );
+                        return true;
+                    }
+                }
+            }
+            Self::PrayerVolume => {
+                let vols = [10u32, 25, 50, 75, 100];
+                if let Some(&v) = vols.get(idx) {
+                    if cfg.prayer_volume_percent != v {
+                        cfg.prayer_volume_percent = v;
+                        crate::alarm_audio::play_alarm_sound(
+                            cfg.prayer_ringtone,
+                            "",
+                            cfg.prayer_volume_percent,
+                            false,
+                        );
                         return true;
                     }
                 }
@@ -1256,8 +1315,13 @@ pub enum ResetField {
     PrayerAsrHanafi,
     PrayerNamesEnglish,
     PrayerNotify,
-    PrayerNotifyBefore,
+    PrayerReminders,
     PrayerSound,
+    PrayerRingtone,
+    PrayerVolume,
+    PrayerAlertStyle,
+    PrayerDisplayMode,
+    PrayerShowIcon,
 }
 
 impl ResetField {
@@ -1368,10 +1432,13 @@ impl ResetField {
             Self::PrayerAsrHanafi => cfg.prayer_asr_hanafi != def.prayer_asr_hanafi,
             Self::PrayerNamesEnglish => cfg.prayer_names_english != def.prayer_names_english,
             Self::PrayerNotify => cfg.prayer_notify != def.prayer_notify,
-            Self::PrayerNotifyBefore => {
-                cfg.prayer_notify_before_mins != def.prayer_notify_before_mins
-            }
+            Self::PrayerReminders => cfg.prayer_reminders != def.prayer_reminders,
             Self::PrayerSound => cfg.prayer_sound != def.prayer_sound,
+            Self::PrayerRingtone => cfg.prayer_ringtone != def.prayer_ringtone,
+            Self::PrayerVolume => cfg.prayer_volume_percent != def.prayer_volume_percent,
+            Self::PrayerAlertStyle => cfg.prayer_alert_style != def.prayer_alert_style,
+            Self::PrayerDisplayMode => cfg.prayer_display_mode != def.prayer_display_mode,
+            Self::PrayerShowIcon => cfg.prayer_show_icon != def.prayer_show_icon,
             Self::ExpandTrigger => {
                 cfg.expand_trigger != def.expand_trigger || cfg.expand_delay_ms != def.expand_delay_ms
             }
@@ -1622,10 +1689,13 @@ impl ResetField {
             Self::PrayerAsrHanafi => cfg.prayer_asr_hanafi = def.prayer_asr_hanafi,
             Self::PrayerNamesEnglish => cfg.prayer_names_english = def.prayer_names_english,
             Self::PrayerNotify => cfg.prayer_notify = def.prayer_notify,
-            Self::PrayerNotifyBefore => {
-                cfg.prayer_notify_before_mins = def.prayer_notify_before_mins
-            }
+            Self::PrayerReminders => cfg.prayer_reminders = def.prayer_reminders.clone(),
             Self::PrayerSound => cfg.prayer_sound = def.prayer_sound,
+            Self::PrayerRingtone => cfg.prayer_ringtone = def.prayer_ringtone,
+            Self::PrayerVolume => cfg.prayer_volume_percent = def.prayer_volume_percent,
+            Self::PrayerAlertStyle => cfg.prayer_alert_style = def.prayer_alert_style,
+            Self::PrayerDisplayMode => cfg.prayer_display_mode = def.prayer_display_mode,
+            Self::PrayerShowIcon => cfg.prayer_show_icon = def.prayer_show_icon,
             Self::ExpandTrigger => {
                 cfg.expand_trigger = def.expand_trigger;
                 cfg.expand_delay_ms = def.expand_delay_ms;
@@ -1885,6 +1955,9 @@ pub enum ControlId {
     TogglePrayerNamesEnglish,
     TogglePrayerNotify,
     TogglePrayerSound,
+    TogglePrayerShowIcon,
+    TogglePrayerReminder(usize),
+    BtnPrayerTest,
     SearchSiteDelete(usize),
     SearchSiteEdit(usize),
     SearchSiteDefault(usize),
@@ -3710,6 +3783,41 @@ impl SettingsWindow {
             }
             ControlId::TogglePrayerSound => {
                 cfg.prayer_sound = !cfg.prayer_sound;
+                if cfg.prayer_sound {
+                    crate::alarm_audio::play_alarm_sound(
+                        cfg.prayer_ringtone,
+                        "",
+                        cfg.prayer_volume_percent,
+                        false,
+                    );
+                }
+                SettingsAction::ConfigChanged
+            }
+            ControlId::TogglePrayerShowIcon => {
+                cfg.prayer_show_icon = !cfg.prayer_show_icon;
+                SettingsAction::ConfigChanged
+            }
+            ControlId::TogglePrayerReminder(i) => {
+                if let Some(&mins) = crate::prayer::REMINDER_PRESETS.get(i) {
+                    if let Some(pos) = cfg.prayer_reminders.iter().position(|&m| m == mins) {
+                        cfg.prayer_reminders.remove(pos);
+                    } else {
+                        cfg.prayer_reminders.push(mins);
+                    }
+                    cfg.prayer_reminders.sort_unstable_by(|a, b| b.cmp(a));
+                }
+                SettingsAction::ConfigChanged
+            }
+            ControlId::BtnPrayerTest => {
+                crate::prayer::request_test();
+                if cfg.prayer_sound {
+                    crate::alarm_audio::play_alarm_sound(
+                        cfg.prayer_ringtone,
+                        "",
+                        cfg.prayer_volume_percent,
+                        false,
+                    );
+                }
                 SettingsAction::ConfigChanged
             }
             ControlId::BtnSearchHistoryClear => {
@@ -9418,6 +9526,7 @@ impl SettingsWindow {
         let row_h = 56.0;
         let card1 = Rect { x: cx, y: 52.0, w: cw, h: row_h };
         draw_card(&self.dc, card1, theme);
+        let show_expand_dd = cfg.widget_expand_enabled && cfg.prayer_widget_enabled;
         draw_setting_row_header(
             &self.dc,
             &mut self.svg,
@@ -9428,7 +9537,7 @@ impl SettingsWindow {
             theme,
             &self.fmt_row_title,
             &self.fmt_row_sub,
-            88.0,
+            if show_expand_dd { 174.0 } else { 88.0 },
         );
         let toggle = Rect {
             x: card1.x + card1.w - 78.0,
@@ -9436,6 +9545,22 @@ impl SettingsWindow {
             w: 38.0,
             h: 20.0,
         };
+        if show_expand_dd {
+            let w = self.dropdown_width(DropdownKind::PrayerExpandMode, 140.0);
+            let dd_exp = Rect {
+                x: toggle.x - 8.0 - w,
+                y: card1.y + (row_h - 24.0) * 0.5,
+                w,
+                h: 24.0,
+            };
+            self.draw_inline_dropdown(
+                dd_exp,
+                DropdownKind::PrayerExpandMode,
+                cfg.prayer_expand_mode.label_zh(),
+                None,
+                theme,
+            );
+        }
         self.zones.push(HitZone { id: ControlId::TogglePrayerWidget, rect: toggle });
         draw_toggle(
             &self.dc,
@@ -9453,10 +9578,11 @@ impl SettingsWindow {
         }
 
         let mut y = card1.y + card1.h + 12.0;
-        let group = Rect { x: cx, y, w: cw, h: row_h * 3.0 };
-        draw_card(&self.dc, group, theme);
 
-        let r0 = Rect { x: cx, y: group.y, w: cw, h: row_h };
+        // --- city, method, Asr shadow
+        let g1 = Rect { x: cx, y, w: cw, h: row_h * 3.0 };
+        draw_card(&self.dc, g1, theme);
+        let r0 = Rect { x: cx, y: g1.y, w: cw, h: row_h };
         self.draw_dropdown_row(
             r0,
             IconKind::City,
@@ -9469,7 +9595,7 @@ impl SettingsWindow {
             cfg,
             theme,
         );
-        let r1 = Rect { x: cx, y: group.y + row_h, w: cw, h: row_h };
+        let r1 = Rect { x: cx, y: g1.y + row_h, w: cw, h: row_h };
         self.draw_dropdown_row(
             r1,
             IconKind::Metric,
@@ -9482,7 +9608,7 @@ impl SettingsWindow {
             cfg,
             theme,
         );
-        let r2 = Rect { x: cx, y: group.y + row_h * 2.0, w: cw, h: row_h };
+        let r2 = Rect { x: cx, y: g1.y + row_h * 2.0, w: cw, h: row_h };
         draw_setting_row_header(
             &self.dc,
             &mut self.svg,
@@ -9495,12 +9621,7 @@ impl SettingsWindow {
             &self.fmt_row_sub,
             88.0,
         );
-        let tg2 = Rect {
-            x: r2.x + r2.w - 78.0,
-            y: r2.y + (row_h - 20.0) * 0.5,
-            w: 38.0,
-            h: 20.0,
-        };
+        let tg2 = Rect { x: r2.x + r2.w - 78.0, y: r2.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
         self.zones.push(HitZone { id: ControlId::TogglePrayerAsrHanafi, rect: tg2 });
         draw_toggle(
             &self.dc,
@@ -9510,12 +9631,12 @@ impl SettingsWindow {
             theme,
         );
         self.push_reset_btn(r2, ResetField::PrayerAsrHanafi, cfg, theme);
+        y += g1.h + 12.0;
 
-        y = group.y + group.h + 12.0;
-        let group2 = Rect { x: cx, y, w: cw, h: row_h * 2.0 };
-        draw_card(&self.dc, group2, theme);
-
-        let r3 = Rect { x: cx, y: group2.y, w: cw, h: row_h };
+        // --- names language, display mode, icon
+        let g2 = Rect { x: cx, y, w: cw, h: row_h * 3.0 };
+        draw_card(&self.dc, g2, theme);
+        let r3 = Rect { x: cx, y: g2.y, w: cw, h: row_h };
         draw_setting_row_header(
             &self.dc,
             &mut self.svg,
@@ -9528,12 +9649,7 @@ impl SettingsWindow {
             &self.fmt_row_sub,
             88.0,
         );
-        let tg3 = Rect {
-            x: r3.x + r3.w - 78.0,
-            y: r3.y + (row_h - 20.0) * 0.5,
-            w: 38.0,
-            h: 20.0,
-        };
+        let tg3 = Rect { x: r3.x + r3.w - 78.0, y: r3.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
         self.zones.push(HitZone { id: ControlId::TogglePrayerNamesEnglish, rect: tg3 });
         draw_toggle(
             &self.dc,
@@ -9544,11 +9660,53 @@ impl SettingsWindow {
         );
         self.push_reset_btn(r3, ResetField::PrayerNamesEnglish, cfg, theme);
 
-        let r4 = Rect { x: cx, y: group2.y + row_h, w: cw, h: row_h };
+        let r4 = Rect { x: cx, y: g2.y + row_h, w: cw, h: row_h };
+        self.draw_dropdown_row(
+            r4,
+            IconKind::Style,
+            "灵动岛显示内容",
+            "显示礼拜时间、剩余时间，或两者轮流显示",
+            DropdownKind::PrayerDisplayMode,
+            DropdownKind::PrayerDisplayMode.options()[DropdownKind::PrayerDisplayMode.selected_index(cfg)],
+            Some(ResetField::PrayerDisplayMode),
+            None,
+            cfg,
+            theme,
+        );
+
+        let r5 = Rect { x: cx, y: g2.y + row_h * 2.0, w: cw, h: row_h };
         draw_setting_row_header(
             &self.dc,
             &mut self.svg,
-            r4,
+            r5,
+            IconKind::Style,
+            "显示图标",
+            "在文字前显示一个代表当前礼拜的颜色圆点",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            88.0,
+        );
+        let tg5 = Rect { x: r5.x + r5.w - 78.0, y: r5.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
+        self.zones.push(HitZone { id: ControlId::TogglePrayerShowIcon, rect: tg5 });
+        draw_toggle(
+            &self.dc,
+            tg5,
+            cfg.prayer_show_icon,
+            self.hovered == Some(ControlId::TogglePrayerShowIcon),
+            theme,
+        );
+        self.push_reset_btn(r5, ResetField::PrayerShowIcon, cfg, theme);
+        y += g2.h + 12.0;
+
+        // --- reminders
+        let g3 = Rect { x: cx, y, w: cw, h: row_h * 2.0 };
+        draw_card(&self.dc, g3, theme);
+        let r6 = Rect { x: cx, y: g3.y, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            r6,
             IconKind::BellRing,
             "到点提醒",
             "礼拜时间到了时弹出提醒，并可播放提示音",
@@ -9557,72 +9715,174 @@ impl SettingsWindow {
             &self.fmt_row_sub,
             88.0,
         );
-        let tg4 = Rect {
-            x: r4.x + r4.w - 78.0,
-            y: r4.y + (row_h - 20.0) * 0.5,
-            w: 38.0,
-            h: 20.0,
-        };
-        self.zones.push(HitZone { id: ControlId::TogglePrayerNotify, rect: tg4 });
+        let tg6 = Rect { x: r6.x + r6.w - 78.0, y: r6.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
+        self.zones.push(HitZone { id: ControlId::TogglePrayerNotify, rect: tg6 });
         draw_toggle(
             &self.dc,
-            tg4,
+            tg6,
             cfg.prayer_notify,
             self.hovered == Some(ControlId::TogglePrayerNotify),
             theme,
         );
-        self.push_reset_btn(r4, ResetField::PrayerNotify, cfg, theme);
+        self.push_reset_btn(r6, ResetField::PrayerNotify, cfg, theme);
+
+        let r7 = Rect { x: cx, y: g3.y + row_h, w: cw, h: row_h };
+        self.draw_dropdown_row(
+            r7,
+            IconKind::Sparkles,
+            "提醒样式",
+            "到点时提醒卡片的外观，切换后会立即演示一次",
+            DropdownKind::PrayerAlertStyle,
+            DropdownKind::PrayerAlertStyle.options()[DropdownKind::PrayerAlertStyle.selected_index(cfg)],
+            Some(ResetField::PrayerAlertStyle),
+            None,
+            cfg,
+            theme,
+        );
+        y += g3.h + 12.0;
 
         if cfg.prayer_notify {
-            y = group2.y + group2.h + 12.0;
-            let group3 = Rect { x: cx, y, w: cw, h: row_h * 2.0 };
-            draw_card(&self.dc, group3, theme);
-            let r5 = Rect { x: cx, y: group3.y, w: cw, h: row_h };
-            self.draw_dropdown_row(
-                r5,
-                IconKind::Delay,
-                "提前提醒",
-                "在礼拜开始前多久提醒一次",
-                DropdownKind::PrayerNotifyBefore,
-                DropdownKind::PrayerNotifyBefore.options()
-                    [DropdownKind::PrayerNotifyBefore.selected_index(cfg)],
-                Some(ResetField::PrayerNotifyBefore),
-                None,
-                cfg,
-                theme,
-            );
-            let r6 = Rect { x: cx, y: group3.y + row_h, w: cw, h: row_h };
+            let n = crate::prayer::REMINDER_PRESETS.len() as f32;
+            let g4 = Rect { x: cx, y, w: cw, h: row_h * (n + 1.0) };
+            draw_card(&self.dc, g4, theme);
+            let hdr = Rect { x: cx, y: g4.y, w: cw, h: row_h };
             draw_setting_row_header(
                 &self.dc,
                 &mut self.svg,
-                r6,
-                IconKind::Volume,
-                "提示音",
-                "提醒时播放提示音（与闹钟铃声相同）",
+                hdr,
+                IconKind::Delay,
+                "提前提醒",
+                "可同时开启多个：每项都会在礼拜前提醒一次",
                 theme,
                 &self.fmt_row_title,
                 &self.fmt_row_sub,
                 88.0,
             );
-            let tg6 = Rect {
-                x: r6.x + r6.w - 78.0,
-                y: r6.y + (row_h - 20.0) * 0.5,
-                w: 38.0,
-                h: 20.0,
-            };
-            self.zones.push(HitZone { id: ControlId::TogglePrayerSound, rect: tg6 });
+            for (i, &mins) in crate::prayer::REMINDER_PRESETS.iter().enumerate() {
+                let row = Rect { x: cx, y: g4.y + row_h * (i as f32 + 1.0), w: cw, h: row_h };
+                let label = if crate::i18n::is_english() {
+                    format!("{} min before", mins)
+                } else {
+                    format!("提前 {} 分钟", mins)
+                };
+                let sub = if crate::i18n::is_english() {
+                    format!("Remind {} minutes before the prayer", mins)
+                } else {
+                    format!("在礼拜开始前 {} 分钟提醒一次", mins)
+                };
+                draw_setting_row_header(
+                    &self.dc,
+                    &mut self.svg,
+                    row,
+                    IconKind::Delay,
+                    &label,
+                    &sub,
+                    theme,
+                    &self.fmt_row_title,
+                    &self.fmt_row_sub,
+                    88.0,
+                );
+                let tg = Rect { x: row.x + row.w - 78.0, y: row.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
+                let on = cfg.prayer_reminders.contains(&mins);
+                let id = ControlId::TogglePrayerReminder(i);
+                self.zones.push(HitZone { id, rect: tg });
+                draw_toggle(&self.dc, tg, on, self.hovered == Some(id), theme);
+            }
+            y += g4.h + 12.0;
+
+            // --- sound
+            let g5 = Rect { x: cx, y, w: cw, h: row_h * 3.0 };
+            draw_card(&self.dc, g5, theme);
+            let s0 = Rect { x: cx, y: g5.y, w: cw, h: row_h };
+            draw_setting_row_header(
+                &self.dc,
+                &mut self.svg,
+                s0,
+                IconKind::Volume,
+                "提示音",
+                "提醒时播放提示音",
+                theme,
+                &self.fmt_row_title,
+                &self.fmt_row_sub,
+                88.0,
+            );
+            let tg_s0 = Rect { x: s0.x + s0.w - 78.0, y: s0.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
+            self.zones.push(HitZone { id: ControlId::TogglePrayerSound, rect: tg_s0 });
             draw_toggle(
                 &self.dc,
-                tg6,
+                tg_s0,
                 cfg.prayer_sound,
                 self.hovered == Some(ControlId::TogglePrayerSound),
                 theme,
             );
-            self.push_reset_btn(r6, ResetField::PrayerSound, cfg, theme);
-            y = group3.y + group3.h;
+            self.push_reset_btn(s0, ResetField::PrayerSound, cfg, theme);
+
+            let s1 = Rect { x: cx, y: g5.y + row_h, w: cw, h: row_h };
+            self.draw_dropdown_row(
+                s1,
+                IconKind::Karaoke,
+                "提示音效",
+                "选择后会立即试听",
+                DropdownKind::PrayerSound,
+                DropdownKind::PrayerSound.options()[DropdownKind::PrayerSound.selected_index(cfg)],
+                Some(ResetField::PrayerRingtone),
+                None,
+                cfg,
+                theme,
+            );
+            let s2 = Rect { x: cx, y: g5.y + row_h * 2.0, w: cw, h: row_h };
+            self.draw_dropdown_row(
+                s2,
+                IconKind::Volume,
+                "提示音量",
+                "选择后会立即按新音量试听",
+                DropdownKind::PrayerVolume,
+                DropdownKind::PrayerVolume.options()[DropdownKind::PrayerVolume.selected_index(cfg)],
+                Some(ResetField::PrayerVolume),
+                None,
+                cfg,
+                theme,
+            );
+            y += g5.h + 12.0;
         }
 
-        self.max_scroll_y = (y + 20.0 - SETTINGS_H_DIP + 8.0).max(0.0);
+        // --- test button
+        let test_card = Rect { x: cx, y, w: cw, h: row_h };
+        draw_card(&self.dc, test_card, theme);
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            test_card,
+            IconKind::Play,
+            "测试提醒",
+            "立即演示一次到点提醒的样式与声音",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            128.0,
+        );
+        let btn = Rect {
+            x: test_card.x + test_card.w - 14.0 - 96.0,
+            y: test_card.y + (row_h - 28.0) * 0.5,
+            w: 96.0,
+            h: 28.0,
+        };
+        self.zones.push(HitZone { id: ControlId::BtnPrayerTest, rect: btn });
+        draw_action_button(
+            &self.dc,
+            &mut self.svg,
+            btn,
+            IconKind::Play,
+            "测试",
+            false,
+            self.hovered == Some(ControlId::BtnPrayerTest),
+            theme,
+            &self.fmt_btn,
+        );
+        y += test_card.h + 12.0;
+
+        self.render_widget_order_card(cx, y, cw, WidgetKind::Prayer, cfg, theme);
+        self.max_scroll_y = (y + 48.0 + 24.0 - SETTINGS_H_DIP + 8.0).max(0.0);
     }
 
     fn render_disk_widget_tab(

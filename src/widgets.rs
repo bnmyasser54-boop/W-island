@@ -833,7 +833,7 @@ impl WidgetMonitor {
         let prayer_changed = if cfg.prayer_widget_enabled || expanded_widget == Some(WidgetKind::Prayer) {
             let minute = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| (d.as_secs() / 60) as i64)
+                .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
             if self.prayer_minute != minute {
                 self.prayer_minute = minute;
@@ -3250,19 +3250,31 @@ impl WidgetRenderer {
 
         if is_widget_visible(cfg, WidgetKind::Prayer) {
             let pr = &snap.prayer;
-            let label = if pr.valid {
-                format!("{} {}", pr.compact_name, pr.compact_time)
+            let (label, label2) = if pr.valid {
+                let (time_text, rem_text, rem_after) = prayer_strip_texts(cfg, pr);
+                match cfg.prayer_display_mode {
+                    crate::prayer::PrayerDisplayMode::Time => (time_text, String::new()),
+                    crate::prayer::PrayerDisplayMode::Remaining => (rem_text, String::new()),
+                    crate::prayer::PrayerDisplayMode::Alternate => (time_text, rem_after),
+                }
             } else {
-                String::from("礼拜时间")
+                (String::from("礼拜时间"), String::new())
             };
             let mut key = font_gen.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ fnv_str(&label);
+            key = key.wrapping_mul(0x100000001B3) ^ fnv_str(&label2);
+            key = key.wrapping_mul(0x100000001B3) ^ (cfg.prayer_show_icon as u64);
             let idx = WidgetKind::Prayer.index();
             if self.compact_w_cache[idx].0 == key {
                 out[idx] = self.compact_w_cache[idx].1;
             } else {
-                let tw = self.measure_text_width(&label, &self.fmt_single_lead, 180.0).ceil();
-                let w = (tw + 16.0).clamp(44.0, 180.0);
-                key ^= 1;
+                let tw = self.measure_text_width(&label, &self.fmt_single_lead, 220.0).ceil();
+                let tw2 = if label2.is_empty() {
+                    0.0
+                } else {
+                    self.measure_text_width(&label2, &self.fmt_single_lead, 220.0).ceil()
+                };
+                let lead = if cfg.prayer_show_icon { 16.0 } else { 2.0 };
+                let w = (tw.max(tw2) + lead + 6.0).clamp(44.0, 220.0);
                 self.compact_w_cache[idx] = (key, w);
                 out[idx] = w;
             }
@@ -4550,44 +4562,76 @@ impl WidgetRenderer {
     ) {
         let cy = slot.y + slot.h * 0.5;
         let fg = primary_text_color(is_dark, alpha);
-        if !prayer.valid {
-            self.draw_direct_text(
-                dc,
-                "礼拜时间",
-                &self.fmt_single_lead,
-                Rect { x: slot.x + 4.0, y: single_line_y(cy), w: (slot.w - 6.0).max(16.0), h: SINGLE_LINE_H },
-                brush,
-                fg,
+        if cfg.prayer_show_icon {
+            let (top, bot) = Self::prayer_palette(prayer.current_row, is_dark);
+            let dot = rgba(
+                (top[0] + bot[0]) * 0.5,
+                (top[1] + bot[1]) * 0.5,
+                (top[2] + bot[2]) * 0.5,
+                0.95 * alpha,
             );
+            unsafe {
+                brush.SetColor(&dot);
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: slot.x + 8.5, y: cy },
+                        radiusX: 3.2,
+                        radiusY: 3.2,
+                    },
+                    brush,
+                );
+            }
+        }
+        let text_x = slot.x + if cfg.prayer_show_icon { 16.0 } else { 2.0 };
+        let text_w = (slot.x + slot.w - text_x - 2.0).max(16.0);
+        let base = Rect {
+            x: text_x,
+            y: single_line_y(cy),
+            w: text_w,
+            h: SINGLE_LINE_H,
+        };
+        if !prayer.valid {
+            self.draw_direct_text(dc, "礼拜时间", &self.fmt_single_lead, base, brush, fg);
             return;
         }
-        let (top, bot) = Self::prayer_palette(prayer.current_row, is_dark);
-        let dot = rgba(
-            (top[0] + bot[0]) * 0.5,
-            (top[1] + bot[1]) * 0.5,
-            (top[2] + bot[2]) * 0.5,
-            0.95 * alpha,
-        );
-        unsafe {
-            brush.SetColor(&dot);
-            dc.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: slot.x + 8.5, y: cy },
-                    radiusX: 3.2,
-                    radiusY: 3.2,
-                },
-                brush,
-            );
+        let (time_text, rem_text, rem_after) = prayer_strip_texts(cfg, prayer);
+        match cfg.prayer_display_mode {
+            crate::prayer::PrayerDisplayMode::Time => {
+                self.draw_direct_text(dc, &time_text, &self.fmt_single_lead, base, brush, fg);
+            }
+            crate::prayer::PrayerDisplayMode::Remaining => {
+                self.draw_direct_text(dc, &rem_text, &self.fmt_single_lead, base, brush, fg);
+            }
+            crate::prayer::PrayerDisplayMode::Alternate => {
+                let (show_b, p) = prayer_alt_state(unix_millis());
+                let cur = if show_b { &rem_after } else { &time_text };
+                let other = if show_b { &time_text } else { &rem_after };
+                if p >= 0.999 {
+                    self.draw_direct_text(dc, cur, &self.fmt_single_lead, base, brush, fg);
+                } else {
+                    let clip = D2D_RECT_F {
+                        left: slot.x,
+                        top: slot.y + 1.0,
+                        right: slot.x + slot.w,
+                        bottom: slot.y + slot.h - 1.0,
+                    };
+                    unsafe {
+                        dc.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    }
+                    let mut a = fg;
+                    a.a = alpha * (1.0 - p);
+                    let out_rect = Rect { y: base.y - 9.0 * p, ..base };
+                    self.draw_direct_text(dc, cur, &self.fmt_single_lead, out_rect, brush, a);
+                    let mut b = fg;
+                    b.a = alpha * p;
+                    let in_rect = Rect { y: base.y + 9.0 * (1.0 - p), ..base };
+                    self.draw_direct_text(dc, other, &self.fmt_single_lead, in_rect, brush, b);
+                    unsafe {
+                        dc.PopAxisAlignedClip();
+                    }
+                }
+            }
         }
-        let label = format!("{} {}", prayer.compact_name, prayer.compact_time);
-        self.draw_direct_text(
-            dc,
-            &label,
-            &self.fmt_single_lead,
-            Rect { x: slot.x + 16.0, y: single_line_y(cy), w: (slot.w - 18.0).max(16.0), h: SINGLE_LINE_H },
-            brush,
-            fg,
-        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -12263,6 +12307,50 @@ fn speed_cache_key(bps: f64) -> u64 {
     }
 }
 
+fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The strip texts of the prayer widget: (the time, the time left,
+/// the time left with "بعد" in front).
+fn prayer_strip_texts(
+    cfg: &AppConfig,
+    prayer: &crate::prayer::PrayerSnapshot,
+) -> (String, String, String) {
+    let name = prayer.compact_name.as_str();
+    let time_text = format!("{} {}", name, prayer.compact_time);
+    let rem = crate::prayer::format_remaining(prayer.seconds_to_next);
+    let rem_text = format!("{} {}", name, rem);
+    let rem_after = if crate::i18n::is_english() {
+        format!("{} in {}", name, rem)
+    } else {
+        format!("{} بعد {}", name, rem)
+    };
+    (time_text, rem_text, rem_after)
+}
+
+/// Alternate mode: which text is on (false = the time), and the transition
+/// progress 0..=1 (1 = settled on that text).
+fn prayer_alt_state(ms: u64) -> (bool, f32) {
+    const CYCLE: u64 = 7000;
+    const T: u64 = 380;
+    let t = ms % CYCLE;
+    if t < 4000 {
+        (false, 1.0)
+    } else if t < 4000 + T {
+        (false, (t - 4000) as f32 / T as f32)
+    } else if t < 6000 {
+        (true, 1.0)
+    } else if t < 6000 + T {
+        (true, (t - 6000) as f32 / T as f32)
+    } else {
+        (false, 1.0)
+    }
+}
+
 fn compute_widget_cache_key(
     cfg: &AppConfig,
     snap: &WidgetSnapshot,
@@ -12349,6 +12437,18 @@ fn compute_widget_cache_key(
         mix(&mut h, fnv_str(&ck.compact_dual_sw));
         mix(&mut h, ck.compact_progress.map_or(0, |p| (p * 100.0).round() as u64 + 1));
         mix(&mut h, (ck.ringing_pulse * 20.0).round() as u64);
+    }
+    if cfg.prayer_widget_enabled {
+        mix(&mut h, cfg.prayer_display_mode as u64);
+        mix(&mut h, cfg.prayer_show_icon as u64);
+        mix(&mut h, fnv_str(&snap.prayer.compact_name));
+        mix(&mut h, fnv_str(&snap.prayer.compact_time));
+        mix(&mut h, snap.prayer.seconds_to_next as u64);
+        if cfg.prayer_display_mode == crate::prayer::PrayerDisplayMode::Alternate {
+            let (show_b, p) = prayer_alt_state(unix_millis());
+            mix(&mut h, show_b as u64);
+            mix(&mut h, (p * 30.0).round() as u64);
+        }
     }
     if cfg.ai_quota_widget_enabled {
         let now_min = current_unix_secs() / 60;

@@ -62,6 +62,82 @@ impl PrayerMethod {
     }
 }
 
+/// What the compact strip shows for the next prayer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum PrayerDisplayMode {
+    /// The prayer's time ("الفجر 05:12").
+    #[default]
+    Time,
+    /// The time left ("الفجر 2:30").
+    Remaining,
+    /// Alternates the two with a slide.
+    Alternate,
+}
+
+impl PrayerDisplayMode {
+    pub const ALL: [Self; 3] = [Self::Time, Self::Remaining, Self::Alternate];
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Time => "礼拜时间",
+            Self::Remaining => "剩余时间",
+            Self::Alternate => "交替显示",
+        }
+    }
+}
+
+/// How the prayer reminder is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum PrayerAlertStyle {
+    #[default]
+    Classic,
+    /// The comet sweep around the reminder card.
+    Comet,
+    /// A glowing accent ring around the reminder card.
+    Glow,
+}
+
+impl PrayerAlertStyle {
+    pub const ALL: [Self; 3] = [Self::Classic, Self::Comet, Self::Glow];
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Classic => "经典",
+            Self::Comet => "彗星边框",
+            Self::Glow => "光晕",
+        }
+    }
+}
+
+/// Minutes before the prayer that can be picked as reminders.
+pub const REMINDER_PRESETS: [u32; 6] = [30, 20, 15, 10, 5, 1];
+
+/// The sounds the prayer reminder can use.
+pub const PRAYER_RINGTONES: [crate::clock::AlarmRingtone; 4] = [
+    crate::clock::AlarmRingtone::Morning,
+    crate::clock::AlarmRingtone::Chimes,
+    crate::clock::AlarmRingtone::Harp,
+    crate::clock::AlarmRingtone::Gentle,
+];
+
+/// "2:30" for 2 h 30 min; "45:12" under an hour.
+pub fn format_remaining(secs: u32) -> String {
+    if secs >= 3600 {
+        format!("{}:{:02}", secs / 3600, (secs % 3600) / 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+/// A "test the reminder" request from the settings window.
+static TEST_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn request_test() {
+    TEST_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+pub fn take_test() -> bool {
+    TEST_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
 /// The six rows the widget shows: the five prayers and sunrise.
 pub const PRAYER_ROWS: usize = 6;
 pub const ROW_SUNRISE: usize = 1;
@@ -315,7 +391,7 @@ impl PrayerAlerts {
         lon: f64,
         method: PrayerMethod,
         hanafi: bool,
-        before_mins: u32,
+        reminders: &[u32],
     ) -> Option<PrayerAlert> {
         let (y, mo, d, now) = unsafe {
             let st = GetLocalTime();
@@ -328,6 +404,7 @@ impl PrayerAlerts {
         };
         let tz = local_utc_offset_minutes() as f64 / 60.0;
         let times = compute((y, mo, d), lat, lon, tz, method, hanafi)?;
+        let mut seen: Vec<u32> = Vec::new();
         for row in [0usize, 2, 3, 4, 5] {
             let t = times[row] as f32;
             if now >= t && now - t < 1.0 {
@@ -341,16 +418,20 @@ impl PrayerAlerts {
                     });
                 }
             }
-            if before_mins > 0 {
-                let b = t - before_mins as f32;
+            for &mins in reminders {
+                if mins == 0 || seen.contains(&mins) {
+                    continue;
+                }
+                seen.push(mins);
+                let b = t - mins as f32;
                 if now >= b && now - b < 1.0 {
-                    let key = format!("{y}-{mo}-{d}-{row}-pre{before_mins}");
+                    let key = format!("{y}-{mo}-{d}-{row}-pre{mins}");
                     if self.fired != key {
                         self.fired = key;
                         return Some(PrayerAlert {
                             row,
                             at_time: false,
-                            minutes_before: before_mins,
+                            minutes_before: mins,
                         });
                     }
                 }

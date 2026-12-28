@@ -543,10 +543,19 @@ pub struct AppConfig {
     pub prayer_names_english: bool,
     /// Remind before and at the prayer time.
     pub prayer_notify: bool,
-    /// Minutes before the prayer for the early reminder (0 = off).
-    pub prayer_notify_before_mins: u32,
+    /// Minutes before the prayer for the early reminders (each one fires).
+    pub prayer_reminders: Vec<u32>,
     /// Play a chime with the reminder.
     pub prayer_sound: bool,
+    /// The chime (one of the alarm ringtones) and its volume.
+    pub prayer_ringtone: AlarmRingtone,
+    pub prayer_volume_percent: u32,
+    /// How the reminder card is styled.
+    pub prayer_alert_style: crate::prayer::PrayerAlertStyle,
+    /// What the compact strip shows: the time, the time left, or both in turn.
+    pub prayer_display_mode: crate::prayer::PrayerDisplayMode,
+    /// Show the little colour dot before the prayer text.
+    pub prayer_show_icon: bool,
     /// true = fixed-width search bar; false (default) = minimal pill that
     /// grows with the typed text.
     #[serde(default)]
@@ -800,8 +809,13 @@ impl Default for AppConfig {
             prayer_asr_hanafi: false,
             prayer_names_english: false,
             prayer_notify: true,
-            prayer_notify_before_mins: 15,
+            prayer_reminders: vec![15],
             prayer_sound: true,
+            prayer_ringtone: AlarmRingtone::Chimes,
+            prayer_volume_percent: 60,
+            prayer_alert_style: crate::prayer::PrayerAlertStyle::Classic,
+            prayer_display_mode: crate::prayer::PrayerDisplayMode::Time,
+            prayer_show_icon: false,
             search_fixed_mode: false,
             search_show_strip_icon: true,
             search_open_hint: true,
@@ -1034,7 +1048,15 @@ impl AppConfig {
             self.prayer_lat = 30.0444;
             self.prayer_lon = 31.2357;
         }
-        self.prayer_notify_before_mins = self.prayer_notify_before_mins.min(120);
+        let mut reminders: Vec<u32> = Vec::new();
+        for m in self.prayer_reminders.drain(..) {
+            if crate::prayer::REMINDER_PRESETS.contains(&m) && !reminders.contains(&m) {
+                reminders.push(m);
+            }
+        }
+        reminders.sort_unstable_by(|a, b| b.cmp(a));
+        self.prayer_reminders = reminders;
+        self.prayer_volume_percent = self.prayer_volume_percent.min(100);
         if self.prayer_city.trim().is_empty() {
             self.prayer_city = "开罗".to_string();
         }
