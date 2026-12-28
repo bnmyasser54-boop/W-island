@@ -543,7 +543,8 @@ pub struct IslandWindow {
     lyric_probe_track: String,
     lyric_probe_running: std::sync::Arc<std::sync::atomic::AtomicBool>,
     lyric_src_track: String,
-    lyric_src_step: u32,
+    lyric_source_panel_open: bool,
+    lyric_probe_seen: (usize, bool),
     lyric_source_now: Option<crate::config::LyricSource>,
     lyric_source_wbw: bool,
     last_idle_clock_stamp: u32,
@@ -949,7 +950,8 @@ impl IslandWindow {
                 lyric_probe_track: String::new(),
                 lyric_probe_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 lyric_src_track: String::new(),
-                lyric_src_step: 0,
+                lyric_source_panel_open: false,
+                lyric_probe_seen: (0, false),
                 lyric_source_now: None,
                 lyric_source_wbw: false,
                 last_idle_clock_stamp: current_clock_stamp(false),
@@ -3084,7 +3086,9 @@ impl IslandWindow {
             | HitTarget::Clock(_)
             | HitTarget::AiQuota(_)
             | HitTarget::FileRelay(_)
-            | HitTarget::Search(_) => true,
+            | HitTarget::Search(_)
+            | HitTarget::LyricSourceRow(_) => true,
+            HitTarget::LyricSourcePanel => false,
             HitTarget::PillBody => {
                 self.active_toast.is_some()
                     || (!self.expanded && cfg.expand_trigger == ExpandTrigger::Click)
@@ -3179,94 +3183,132 @@ impl IslandWindow {
         self.dirty = true;
     }
 
-    /// The source button: first click names the source the lyrics came from,
-    /// later clicks walk the sources that have lyrics for this track.
+    /// The source button: opens (or closes) the lyric source panel over the
+    /// expanded media page.
     fn lyric_source_click(&mut self, media: &MediaSnapshot) -> IslandEvent {
         use std::sync::atomic::Ordering;
         let track_key = crate::lyrics::make_track_key(&media.app_id, &media.title, &media.artist);
         if self.lyric_src_track != track_key {
             self.lyric_src_track = track_key.clone();
-            self.lyric_src_step = 0;
             self.lyric_probe_track.clear();
             self.lyric_probe_cancel.store(true, Ordering::Relaxed);
-            self.lyric_probe_cancel =
-                Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.lyric_probe_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             self.lyric_probe_running.store(false, Ordering::Relaxed);
             if let Ok(mut v) = self.lyric_probe.lock() {
                 v.clear();
             }
+            self.lyric_source_panel_open = false;
         }
-        self.lyric_src_step = self.lyric_src_step.saturating_add(1);
-        let hold = Duration::from_millis(2800);
-
-        if self.lyric_src_step == 1 {
-            match self.lyric_source_now {
-                Some(src) => {
-                    let wbw = self.lyric_source_wbw;
-                    self.lyric_source_hint(
-                        crate::i18n::tr(src.label_zh()).to_string(),
-                        Some(lyric_source_dot(wbw)),
-                        hold,
-                    );
-                }
-                None => self.lyric_source_hint(crate::i18n::tr("无歌词").to_string(), None, hold),
-            }
-            return IslandEvent::None;
+        self.lyric_source_panel_open = !self.lyric_source_panel_open;
+        if self.lyric_source_panel_open {
+            self.start_lyric_probe(&track_key, media);
         }
+        self.dirty = true;
+        IslandEvent::None
+    }
 
+    /// Asks every lyric source about this track, on its own thread, into
+    /// `lyric_probe` as the answers come.
+    fn start_lyric_probe(&mut self, track_key: &str, media: &MediaSnapshot) {
+        use std::sync::atomic::Ordering;
+        let running = self.lyric_probe_running.load(Ordering::Relaxed);
+        let have_entries = self
+            .lyric_probe
+            .lock()
+            .map(|v| !v.is_empty())
+            .unwrap_or(false);
+        if self.lyric_probe_track == track_key && (running || have_entries) {
+            return;
+        }
         if self.lyric_probe_track != track_key {
-            self.lyric_probe_track = track_key.clone();
+            self.lyric_probe_track = track_key.to_string();
             if let Ok(mut v) = self.lyric_probe.lock() {
                 v.clear();
             }
-            let is_browser = crate::lyrics::scoring::is_browser_app(&media.app_id);
-            let query = crate::lyrics::scoring::build_track_query_inner(
-                is_browser,
-                &media.title,
-                &media.artist,
-                &media.album,
-                media.duration_secs,
-            );
-            if !query.clean_title.is_empty() {
-                let out = Arc::clone(&self.lyric_probe);
-                let running = Arc::clone(&self.lyric_probe_running);
-                let cancel = Arc::clone(&self.lyric_probe_cancel);
-                running.store(true, Ordering::Relaxed);
-                let _ = std::thread::Builder::new()
-                    .name("wacisland-lyric-probe".into())
-                    .stack_size(1024 * 1024)
-                    .spawn(move || {
-                        logger::ensure_thread_stack_guarantee();
-                        let deadline = Instant::now() + Duration::from_secs(16);
-                        crate::lyrics::probe_lyric_sources(&query, &out, &cancel, deadline);
-                        running.store(false, Ordering::Relaxed);
-                    });
-            }
+            self.lyric_probe_cancel.store(true, Ordering::Relaxed);
+            self.lyric_probe_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         }
+        let is_browser = crate::lyrics::scoring::is_browser_app(&media.app_id);
+        let query = crate::lyrics::scoring::build_track_query_inner(
+            is_browser,
+            &media.title,
+            &media.artist,
+            &media.album,
+            media.duration_secs,
+        );
+        if query.clean_title.is_empty() {
+            return;
+        }
+        let out = Arc::clone(&self.lyric_probe);
+        let running_flag = Arc::clone(&self.lyric_probe_running);
+        let cancel = Arc::clone(&self.lyric_probe_cancel);
+        running_flag.store(true, Ordering::Relaxed);
+        let _ = std::thread::Builder::new()
+            .name("wacisland-lyric-probe".into())
+            .stack_size(1024 * 1024)
+            .spawn(move || {
+                // Clears the running flag even if the probe panics.
+                struct Done(std::sync::Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for Done {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Relaxed);
+                    }
+                }
+                let _done = Done(running_flag);
+                logger::ensure_thread_stack_guarantee();
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::lyrics::probe_lyric_sources(&query, &out, &cancel, deadline);
+                }));
+                if res.is_err() {
+                    logger::warn("LYRICS", "lyric source probe panicked");
+                }
+            });
+    }
 
-        let found: Vec<crate::lyrics::LyricSourceProbe> = self
+    /// What the source panel shows right now.
+    fn lyric_source_panel_view(&self) -> Option<crate::island::renderer::LyricSourcePanel> {
+        if !self.lyric_source_panel_open {
+            return None;
+        }
+        use std::sync::atomic::Ordering;
+        let choices = self
+            .lyric_probe
+            .lock()
+            .map(|v| {
+                v.iter()
+                    .filter(|e| e.found)
+                    .map(|e| crate::island::renderer::LyricSourceChoice {
+                        source: e.source,
+                        word_by_word: e.word_by_word,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(crate::island::renderer::LyricSourcePanel {
+            choices,
+            current: self.lyric_source_now,
+            probing: self.lyric_probe_running.load(Ordering::Relaxed),
+        })
+    }
+
+    /// Picks a source from the panel: pins it for this track.
+    fn lyric_source_pick(&mut self, idx: usize) -> IslandEvent {
+        let entries: Vec<crate::lyrics::LyricSourceProbe> = self
             .lyric_probe
             .lock()
             .map(|v| v.iter().filter(|e| e.found).copied().collect())
             .unwrap_or_default();
-        if found.is_empty() {
-            if self.lyric_probe_running.load(Ordering::Relaxed) {
-                self.lyric_source_hint(crate::i18n::tr("正在检测歌词源…").to_string(), None, hold);
-            } else {
-                self.lyric_source_hint(crate::i18n::tr("没有可用歌词源").to_string(), None, hold);
-            }
+        let Some(entry) = entries.get(idx).copied() else {
             return IslandEvent::None;
-        }
-        let idx = (self.lyric_src_step as usize - 2) % found.len();
-        let e = found[idx];
-        let text = format!(
-            "{}/{} {}",
-            idx + 1,
-            found.len(),
-            crate::i18n::tr(e.source.label_zh())
+        };
+        self.lyric_source_panel_open = false;
+        self.lyric_source_hint(
+            crate::i18n::tr(entry.source.label_zh()).to_string(),
+            Some(lyric_source_dot(entry.word_by_word)),
+            Duration::from_millis(2200),
         );
-        self.lyric_source_hint(text, Some(lyric_source_dot(e.word_by_word)), hold);
-        IslandEvent::PinLyricSource(e.source)
+        IslandEvent::PinLyricSource(entry.source)
     }
 
     pub fn on_lbutton_up(
@@ -3337,6 +3379,12 @@ impl IslandWindow {
             HitTarget::BtnAudioOutput => {
                 logger::info("UI", "Clicked lyric source button");
                 self.lyric_source_click(media)
+            }
+            HitTarget::LyricSourceRow(idx) => self.lyric_source_pick(idx),
+            HitTarget::LyricSourcePanel => {
+                self.lyric_source_panel_open = false;
+                self.dirty = true;
+                IslandEvent::None
             }
             HitTarget::BtnSettings => {
                 logger::info("UI", "Clicked Settings button on island");
@@ -4074,6 +4122,24 @@ impl IslandWindow {
         self.lyric_source_now = lyric_track.map(|t| t.source);
         self.lyric_source_wbw = lyric_track
             .is_some_and(|t| crate::lyrics::lrc::has_word_by_word_data(&t.lines));
+        // The source panel belongs to the expanded media page of one track.
+        if self.lyric_source_panel_open {
+            let track_key =
+                crate::lyrics::make_track_key(&media.app_id, &media.title, &media.artist);
+            if !self.expanded || track_key != self.lyric_src_track {
+                self.lyric_source_panel_open = false;
+                self.dirty = true;
+            } else {
+                let count = self.lyric_probe.lock().map(|v| v.len()).unwrap_or(0);
+                let running = self
+                    .lyric_probe_running
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                if (count, running) != self.lyric_probe_seen {
+                    self.lyric_probe_seen = (count, running);
+                    self.dirty = true;
+                }
+            }
+        }
         let font_gen = crate::gfx::ui_font_generation();
         if self.font_gen != font_gen {
             let rebuilt = IslandRenderer::new(gpu, &self.dc, self.dpi);
@@ -5197,6 +5263,8 @@ impl IslandWindow {
 
             self.renderer
                 .set_lyric_hint_dot(self.audio_output_hint.as_ref().and_then(|h| h.dot));
+            self.renderer
+                .set_lyric_source_panel(self.lyric_source_panel_view());
             self.renderer.render(
                 gpu,
                 &self.dc,

@@ -39,7 +39,7 @@ const SKIP_DEBOUNCE: Duration = Duration::from_millis(60);
 const CACHE_CAPACITY: usize = 8;
 const NEGATIVE_CACHE_CAPACITY: usize = 16;
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(45);
-const MAX_INFLIGHT_SOURCE_THREADS: usize = 6;
+const MAX_INFLIGHT_SOURCE_THREADS: usize = 12;
 static INFLIGHT_SOURCE_THREADS: AtomicUsize = AtomicUsize::new(0);
 
 pub const COUNTDOWN_WINDOW_SECS: f64 = 3.2;
@@ -839,7 +839,13 @@ pub fn fetch_auto_concurrent(
 ) -> Option<SourceMatch> {
     let start = Instant::now();
     let hard_deadline = start + HARD_TIMEOUT;
-    let primary_deadline = (start + AUTO_PRIMARY_TIMEOUT).min(hard_deadline);
+    // Looking for word-by-word lyrics? Give the sources the whole budget:
+    // the word-level sources answer a little slower than the line-synced ones.
+    let primary_deadline = if want_wbw {
+        hard_deadline
+    } else {
+        (start + AUTO_PRIMARY_TIMEOUT).min(hard_deadline)
+    };
 
     let primary_results = fetch_sources_batch(
         &[
@@ -1034,7 +1040,13 @@ pub fn probe_lyric_sources(
         if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
             break;
         }
-        let entry = match fetch_from_source(source, query, true, cancel, deadline) {
+        // One bad answer must not stop the rest of the list.
+        let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fetch_from_source(source, query, true, cancel, deadline)
+        }))
+        .ok()
+        .flatten();
+        let entry = match fetched {
             Some(m) => LyricSourceProbe {
                 source,
                 found: true,

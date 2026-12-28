@@ -504,6 +504,10 @@ pub enum HitTarget {
     AiQuota(crate::widgets::AiQuotaHit),
     FileRelay(crate::widgets::FileRelayHit),
     Search(crate::widgets::SearchHit),
+    /// A row of the lyric source panel.
+    LyricSourceRow(usize),
+    /// The body of the lyric source panel (no-op).
+    LyricSourcePanel,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -567,6 +571,10 @@ pub struct IslandLayout {
     pub ai_layout: crate::widgets::AiQuotaCardLayout,
     pub file_relay_layout: crate::widgets::FileRelayCardLayout,
     pub search_layout: crate::widgets::SearchCardLayout,
+    /// Row hit rects of the lyric source panel (zeroed when it is closed).
+    pub lyric_source_rows: [Rect; 8],
+    pub lyric_source_panel: Rect,
+    pub lyric_source_open: bool,
     panel_opacity: f32,
     side_shape: Option<SideShape>,
 }
@@ -1102,6 +1110,21 @@ mod tests {
     }
 }
 
+/// One row of the lyric source panel.
+#[derive(Debug, Clone, Copy)]
+pub struct LyricSourceChoice {
+    pub source: crate::config::LyricSource,
+    pub word_by_word: bool,
+}
+
+/// What the lyric source panel shows (set by the island each frame).
+#[derive(Debug, Clone, Default)]
+pub struct LyricSourcePanel {
+    pub choices: Vec<LyricSourceChoice>,
+    pub current: Option<crate::config::LyricSource>,
+    pub probing: bool,
+}
+
 pub struct IslandRenderer {
     fmt_compact_title: IDWriteTextFormat,
     fmt_compact_lyric: IDWriteTextFormat,
@@ -1202,6 +1225,7 @@ pub struct IslandRenderer {
     wave_in_cache: CachedWaveLayout,
     word_karaoke_style: crate::config::WordKaraokeStyle,
     lyric_hint_dot: Option<[f32; 3]>,
+    lyric_source_panel: Option<LyricSourcePanel>,
 
     pub layout: IslandLayout,
 }
@@ -1455,6 +1479,7 @@ impl IslandRenderer {
             wave_in_cache: CachedWaveLayout::default(),
             word_karaoke_style: crate::config::WordKaraokeStyle::Classic,
             lyric_hint_dot: None,
+            lyric_source_panel: None,
             layout: IslandLayout::default(),
         })
     }
@@ -1462,6 +1487,11 @@ impl IslandRenderer {
     /// Colour of the dot drawn before the hint line (the lyric source button).
     pub fn set_lyric_hint_dot(&mut self, dot: Option<[f32; 3]>) {
         self.lyric_hint_dot = dot;
+    }
+
+    /// The lyric source panel shown over the expanded media page.
+    pub fn set_lyric_source_panel(&mut self, panel: Option<LyricSourcePanel>) {
+        self.lyric_source_panel = panel;
     }
 
     pub fn set_canvas_dpi(&mut self, dpi: f32) {
@@ -2975,6 +3005,16 @@ impl IslandRenderer {
             return HitTarget::None;
         }
         if layout.panel_opacity > 0.01 {
+            if layout.lyric_source_open {
+                for (i, row) in layout.lyric_source_rows.iter().enumerate() {
+                    if row.w > 0.0 && row.contains(x, y) {
+                        return HitTarget::LyricSourceRow(i);
+                    }
+                }
+                if layout.lyric_source_panel.w > 0.0 && layout.lyric_source_panel.contains(x, y) {
+                    return HitTarget::LyricSourcePanel;
+                }
+            }
             for (area, target) in [
                 (layout.btn_settings, HitTarget::BtnSettings),
                 (layout.btn_play, HitTarget::BtnPlayPause),
@@ -3980,6 +4020,13 @@ impl IslandRenderer {
                         seek_preview,
                         xiaoyu,
                         idle_expanded_width,
+                    );
+                    renderer.draw_lyric_source_panel(
+                        dc,
+                        cfg,
+                        slide_pill,
+                        panel_opacity,
+                        hover_target,
                     );
                 }
                 renderer.draw_session_pager_bars(
@@ -6149,6 +6196,179 @@ impl IslandRenderer {
                 0.70 * alpha
             },
         );
+    }
+
+    /// The lyric source panel drawn over the expanded media page while the
+    /// source button is on. Rows are recorded for hit testing.
+    fn draw_lyric_source_panel(
+        &mut self,
+        dc: &ID2D1DeviceContext5,
+        cfg: &AppConfig,
+        pill: Rect,
+        alpha: f32,
+        hover: HitTarget,
+    ) {
+        self.layout.lyric_source_open = false;
+        self.layout.lyric_source_panel = Rect::default();
+        for r in self.layout.lyric_source_rows.iter_mut() {
+            *r = Rect::default();
+        }
+        let Some(panel) = self.lyric_source_panel.clone() else {
+            return;
+        };
+        if alpha <= 0.01 {
+            return;
+        }
+        let rect = Rect {
+            x: pill.x + 6.0,
+            y: pill.y + 6.0,
+            w: pill.w - 12.0,
+            h: pill.h - 12.0,
+        };
+        if rect.w < 80.0 || rect.h < 34.0 {
+            return;
+        }
+        self.layout.lyric_source_open = true;
+        self.layout.lyric_source_panel = rect;
+
+        let is_dark = cfg.is_dark_effective();
+        let bg = if is_dark {
+            rgba(0.07, 0.07, 0.09, 0.95 * alpha)
+        } else {
+            rgba(0.98, 0.98, 0.99, 0.97 * alpha)
+        };
+        unsafe {
+            self.solid_brush.SetColor(&bg);
+            dc.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: rect.d2d(),
+                    radiusX: 12.0,
+                    radiusY: 12.0,
+                },
+                &self.solid_brush,
+            );
+        }
+        let fg = if is_dark { 0.97 } else { 0.09 };
+        let title_h = 15.0;
+        let title = crate::i18n::tr("歌词源").to_string();
+        unsafe {
+            self.solid_brush.SetColor(&rgba(fg, fg, fg, 0.62 * alpha));
+        }
+        draw_text(
+            dc,
+            &title,
+            &self.fmt_exp_artist,
+            D2D_RECT_F {
+                left: rect.x + 12.0,
+                top: rect.y + 4.0,
+                right: rect.x + rect.w - 12.0,
+                bottom: rect.y + 4.0 + title_h,
+            },
+            &self.solid_brush,
+        );
+        let list_top = rect.y + 4.0 + title_h + 2.0;
+        let list_h = (rect.y + rect.h - 6.0 - list_top).max(0.0);
+        let n = panel.choices.len().min(8);
+        if n == 0 {
+            let msg = if panel.probing {
+                "正在检测歌词源…"
+            } else {
+                "没有可用歌词源"
+            };
+            let text = crate::i18n::tr(msg).to_string();
+            unsafe {
+                self.solid_brush.SetColor(&rgba(fg, fg, fg, 0.8 * alpha));
+            }
+            draw_text(
+                dc,
+                &text,
+                &self.fmt_exp_artist,
+                D2D_RECT_F {
+                    left: rect.x + 12.0,
+                    top: list_top,
+                    right: rect.x + rect.w - 12.0,
+                    bottom: list_top + list_h,
+                },
+                &self.solid_brush,
+            );
+            return;
+        }
+        let row_h = (list_h / n as f32).clamp(13.0, 22.0);
+        let small = row_h < 15.5;
+        for (i, ch) in panel.choices.iter().take(n).enumerate() {
+            let row = Rect {
+                x: rect.x + 5.0,
+                y: list_top + row_h * i as f32,
+                w: rect.w - 10.0,
+                h: row_h,
+            };
+            self.layout.lyric_source_rows[i] = row;
+            let is_current = panel.current == Some(ch.source);
+            let hovered = hover == HitTarget::LyricSourceRow(i);
+            if is_current || hovered {
+                let hl_a = if hovered { 0.14 } else { 0.08 };
+                let hl = if is_dark {
+                    rgba(1.0, 1.0, 1.0, hl_a * alpha)
+                } else {
+                    rgba(0.0, 0.0, 0.0, hl_a * alpha)
+                };
+                unsafe {
+                    self.solid_brush.SetColor(&hl);
+                    dc.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: row.d2d(),
+                            radiusX: 7.0,
+                            radiusY: 7.0,
+                        },
+                        &self.solid_brush,
+                    );
+                }
+            }
+            let dot_rgb = if ch.word_by_word {
+                [0.30_f32, 0.62, 1.0]
+            } else {
+                [0.98_f32, 0.78, 0.22]
+            };
+            unsafe {
+                self.solid_brush
+                    .SetColor(&rgba(dot_rgb[0], dot_rgb[1], dot_rgb[2], 0.95 * alpha));
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: row.x + 10.0,
+                            y: row.y + row.h * 0.5,
+                        },
+                        radiusX: 3.0,
+                        radiusY: 3.0,
+                    },
+                    &self.solid_brush,
+                );
+                self.solid_brush.SetColor(&rgba(
+                    fg,
+                    fg,
+                    fg,
+                    if is_current { 0.98 } else { 0.84 } * alpha,
+                ));
+            }
+            let name = crate::i18n::tr(ch.source.label_zh()).to_string();
+            let fmt = if small {
+                &self.fmt_dual_lyric_secondary
+            } else {
+                &self.fmt_exp_artist
+            };
+            draw_text(
+                dc,
+                &name,
+                fmt,
+                D2D_RECT_F {
+                    left: row.x + 19.0,
+                    top: row.y,
+                    right: row.x + row.w - 4.0,
+                    bottom: row.y + row.h,
+                },
+                &self.solid_brush,
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

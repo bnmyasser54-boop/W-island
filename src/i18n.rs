@@ -1021,6 +1021,7 @@ const DICT: &[(&str, &str)] = &[
     ("歌词", "Lyrics"),
     ("歌词延迟调整", "Lyrics Offset"),
     ("歌词快了就减，慢了就加，每次微调 0.1 秒", "Adjust sync in 0.1s steps"),
+    ("歌词源", "Lyric Sources"),
     ("歌词源选择", "Lyrics Source"),
     ("歌词过渡效果", "Lyrics Transition"),
     ("正在充电", "Charging"),
