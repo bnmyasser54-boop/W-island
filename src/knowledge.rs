@@ -86,7 +86,10 @@ pub fn parse_summary(body: &[u8]) -> Option<(String, String, String, String, Str
     let get = |path: &[&str]| -> String {
         let mut cur = &v;
         for key in path {
-            cur = cur.get(key)?;
+            match cur.get(key) {
+                Some(next) => cur = next,
+                None => return String::new(),
+            }
         }
         cur.as_str().unwrap_or("").to_string()
     };
