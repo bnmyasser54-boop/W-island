@@ -8993,7 +8993,7 @@ impl SettingsWindow {
             w: 128.0,
             h: 24.0,
         };
-        push_zone_clipped(&mut self.zones, ControlId::SliderSearchAnimSpeed, s_anim);
+        self.zones.push(HitZone { id: ControlId::SliderSearchAnimSpeed, rect: s_anim });
         draw_slider(
             &self.dc,
             s_anim,
