@@ -1643,8 +1643,10 @@ impl IslandRenderer {
             w: avail_w,
             h: pill.h - 4.0,
         };
-        let shown = if display.trim().is_empty() {
-            crate::i18n::tr("搜索…")
+        let shown_owned;
+        let shown: &str = if display.trim().is_empty() {
+            shown_owned = crate::i18n::tr("搜索…").to_string();
+            &shown_owned
         } else {
             &display
         };

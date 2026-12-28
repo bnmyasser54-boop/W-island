@@ -3683,7 +3683,7 @@ impl WidgetRenderer {
             unsafe {
                 brush.SetColor(&chip_col);
                 dc.FillRoundedRectangle(
-                    &windows::Win32::Graphics::Direct2D::Common::D2D1_ROUNDED_RECT {
+                    &windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT {
                         rect: chip.d2d(),
                         radiusX: 6.0,
                         radiusY: 6.0,
