@@ -860,7 +860,7 @@ const DICT: &[(&str, &str)] = &[
     ("拖出时优先移动文件", "Move on Drag-Out"),
     ("持续", "Continuous"),
     ("指定获取歌词的音乐平台", "Pick a lyrics provider"),
-    ("按搜索快捷键呼出搜索栏；输入关键词前缀可直达常用站点", "Press the search hotkey to open the search bar; type a keyword prefix to reach common sites"),
+    ("按搜索快捷键呼出搜索栏；输入关键词前缀可直达常用站点", "Press the hotkey to open the search bar; type a keyword to jump to a site"),
     ("按演唱进度逐字高亮歌词", "Highlight lyrics word by word"),
     ("按网络自动定位", "Auto (IP)"),
     ("接下来", "Up Next"),

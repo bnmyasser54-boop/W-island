@@ -1582,7 +1582,11 @@ impl IslandRenderer {
         };
         let mut drew_favicon = false;
         if frame.icon_follow {
-            if let Some((site, _)) = resolved {
+            // Empty text: preview the default engine's icon immediately.
+            let icon_site = resolved
+                .map(|(site, _)| site)
+                .or_else(|| frame.sites.get(frame.default_idx));
+            if let Some(site) = icon_site {
                 let host = site.host();
                 if !host.is_empty() {
                     if let Some(bmp) = self.sync_search_favicon(dc, &host) {

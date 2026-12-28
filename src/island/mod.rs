@@ -1456,7 +1456,10 @@ impl IslandWindow {
 
     fn set_search_focus(&self, want_focus: bool) {
         use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_FRAMECHANGED};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            AttachThreadInput, GetCurrentThreadId, GetForegroundWindow, GetWindowThreadProcessId,
+            SetForegroundWindow, SetWindowPos, ShowWindow, SWP_FRAMECHANGED, SW_SHOW,
+        };
         unsafe {
             let cur = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
             let next = if want_focus {
@@ -1477,7 +1480,28 @@ impl IslandWindow {
                 );
             }
             if want_focus {
+                // Make sure the window is shown first (focus fails on hidden windows).
+                let _ = ShowWindow(self.hwnd, SW_SHOW);
+                // Windows refuses SetFocus from a non-foreground thread (e.g. the
+                // browser owns the foreground when Ctrl+Space is pressed). Temporarily
+                // attach our input queue to the foreground thread's, then focus.
+                let fg = GetForegroundWindow();
+                let fg_thread = if fg.0.is_null() {
+                    0
+                } else {
+                    GetWindowThreadProcessId(fg, None)
+                };
+                let my_thread = GetCurrentThreadId();
+                let attached = if fg_thread != 0 && fg_thread != my_thread {
+                    AttachThreadInput(my_thread, fg_thread, true).as_bool()
+                } else {
+                    false
+                };
+                let _ = SetForegroundWindow(self.hwnd);
                 let _ = SetFocus(self.hwnd);
+                if attached {
+                    let _ = AttachThreadInput(my_thread, fg_thread, false);
+                }
             }
         }
     }

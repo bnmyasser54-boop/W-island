@@ -8815,7 +8815,32 @@ impl SettingsWindow {
         let mut y = card1.y + card1.h + 12.0;
 
         // --- Appearance group ---
-        let group_h = row_h * 3.0;
+        // Pre-measure the engine chips so the card wraps them on as many
+        // lines as needed (no overlap with the description, no clipping).
+        let sites_all = cfg.all_search_sites();
+        let chip_gap = 8.0;
+        let chip_h = 24.0;
+        let chip_line_step = chip_h + 8.0;
+        let avail_w = cw - 28.0;
+        let mut chip_layout: Vec<(usize, f32, f32)> = Vec::new(); // (site idx, x, y offset)
+        {
+            let mut x = 0.0f32;
+            let mut yy = 0.0f32;
+            for (i, site) in sites_all.iter().enumerate() {
+                let label = format!("{} {}", site.keyword, site.name);
+                let tw = self.measure_text_s_width(&label, &self.fmt_tag);
+                let w = (tw + 22.0).clamp(52.0, 170.0);
+                if x > 0.0 && x + w > avail_w {
+                    x = 0.0;
+                    yy += chip_line_step;
+                }
+                chip_layout.push((i, x, yy));
+                x += w + chip_gap;
+            }
+        }
+        let chips_lines = chip_layout.last().map(|&(_, _, yy)| yy).unwrap_or(0.0);
+        let engine_block_h = row_h + chips_lines + chip_line_step + 2.0;
+        let group_h = row_h * 2.0 + engine_block_h;
         let group_card = Rect { x: cx, y, w: cw, h: group_h };
         draw_card(&self.dc, group_card, theme);
 
@@ -8866,12 +8891,12 @@ impl SettingsWindow {
             theme,
         );
 
-        // Default engine: chips row (wrap into up to 2 lines).
-        let r2 = Rect { x: cx, y: y + row_h * 2.0, w: cw, h: row_h };
+        // Default engine: header row + wrapped chips block below it.
+        let r2 = Rect { x: cx, y: y + row_h * 2.0, w: cw, h: engine_block_h };
         draw_setting_row_header(
             &self.dc,
             &mut self.svg,
-            r2,
+            Rect { h: row_h, ..r2 },
             IconKind::Expand,
             "默认搜索引擎",
             "未输入前缀时使用的站点",
@@ -8880,24 +8905,24 @@ impl SettingsWindow {
             &self.fmt_row_sub,
             0.0,
         );
-        let sites = cfg.all_search_sites();
         let default_idx = cfg.search_default_index();
-        let mut chip_x = cx + 14.0;
-        let chip_y = r2.y + row_h - 30.0;
-        for (i, site) in sites.iter().enumerate() {
+        for &(i, off_x, off_y) in &chip_layout {
+            let site = &sites_all[i];
             let label = format!("{} {}", site.keyword, site.name);
             let tw = self.measure_text_s_width(&label, &self.fmt_tag);
-            let chip_w = (tw + 22.0).clamp(52.0, 150.0);
-            if chip_x + chip_w > cx + cw - 14.0 {
-                break;
-            }
-            let chip = Rect { x: chip_x, y: chip_y, w: chip_w, h: 22.0 };
+            let w = (tw + 22.0).clamp(52.0, 170.0);
+            let chip = Rect {
+                x: cx + 14.0 + off_x,
+                y: r2.y + row_h + 4.0 + off_y,
+                w,
+                h: chip_h,
+            };
             let active = i == default_idx;
             let hovered = self.hovered == Some(ControlId::SearchSiteDefault(i));
             fill_rr(
                 &self.dc,
                 chip,
-                11.0,
+                chip_h * 0.5,
                 if active {
                     theme.accent
                 } else if hovered {
@@ -8909,7 +8934,6 @@ impl SettingsWindow {
             let col = if active { theme.text_primary } else { theme.text_secondary };
             draw_text_s(&self.dc, &label, &self.fmt_tag, chip, col);
             self.zones.push(HitZone { id: ControlId::SearchSiteDefault(i), rect: chip });
-            chip_x += chip_w + 8.0;
         }
 
         y += group_h + 12.0;
