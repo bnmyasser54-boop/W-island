@@ -2860,6 +2860,7 @@ impl SettingsWindow {
             | ControlId::SliderExpandedWidth
             | ControlId::SliderStiffness
             | ControlId::SliderBounce
+            | ControlId::SliderSearchAnimSpeed
             | ControlId::SliderClockAlarmVolume => {
                 self.dragging_slider = Some(hit);
                 unsafe {
