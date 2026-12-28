@@ -93,6 +93,8 @@ pub enum IconKind {
     Quit,
     BorderOpacity,
     AutoScale,
+    Heart,
+    HeartFilled,
     Key,
     Sunny, Moon, PartlyCloudy, Cloudy, Rain, Snow, Storm, Fog,
 }
@@ -309,6 +311,8 @@ fn interface_svg(icon: IconKind) -> Option<&'static str> {
         IconKind::Key => Some(include_str!(concat!(env!("OUT_DIR"), "/interface-icons/key-round.svg"))),
         IconKind::BorderOpacity => Some(include_str!(concat!(env!("OUT_DIR"), "/interface-icons/contrast.svg"))),
         IconKind::AutoScale => Some(include_str!(concat!(env!("OUT_DIR"), "/interface-icons/scan-line.svg"))),
+        IconKind::Heart => Some(include_str!(concat!(env!("OUT_DIR"), "/interface-icons/heart.svg"))),
+        IconKind::HeartFilled => Some(include_str!(concat!(env!("OUT_DIR"), "/interface-icons/heart-filled.svg"))),
         _ => None,
     }
 }

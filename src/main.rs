@@ -15,6 +15,7 @@ mod i18n;
 mod island;
 mod logger;
 mod lyrics;
+mod like;
 mod physics;
 mod power;
 mod settings;
@@ -778,6 +779,17 @@ fn handle_island_event(
             app.active_lyric = app.lyrics.current_track();
             app.island.mark_dirty();
             logger::info("LYRICS", &format!("Source button pinned {:?} for the track", source));
+        }
+        IslandEvent::ToggleTrackLike(key) => {
+            let liked = app.cfg.toggle_track_like(&key);
+            app.cfg.save();
+            let snap = app.smtc.snapshot();
+            let told = like::send_like_to_player(&snap.app_id);
+            logger::info(
+                "LIKE",
+                &format!("Track like -> {} (player told: {})", liked, told),
+            );
+            app.island.mark_dirty();
         }
         IslandEvent::OpenUrl(url) => {
             if !url.trim().is_empty() {

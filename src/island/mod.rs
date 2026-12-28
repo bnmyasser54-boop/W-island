@@ -130,6 +130,8 @@ pub enum IslandEvent {
     OpenUrl(String),
     /// Use this lyric source for the current track (the source button).
     PinLyricSource(crate::config::LyricSource),
+    /// Toggle the like of the track with this key (the heart button).
+    ToggleTrackLike(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3076,6 +3078,7 @@ impl IslandWindow {
             | HitTarget::BtnPlayPause
             | HitTarget::BtnNext
             | HitTarget::BtnAudioOutput
+            | HitTarget::BtnLike
             | HitTarget::BtnSettings
             | HitTarget::ProgressBar
             | HitTarget::PrevSession
@@ -3390,6 +3393,15 @@ impl IslandWindow {
             HitTarget::BtnAudioOutput => {
                 logger::info("UI", "Clicked lyric source button");
                 self.lyric_source_click(media)
+            }
+            HitTarget::BtnLike => {
+                let key = crate::config::AppConfig::track_like_key(&media.title, &media.artist);
+                logger::info("UI", "Clicked like button");
+                if media.title.trim().is_empty() {
+                    IslandEvent::None
+                } else {
+                    IslandEvent::ToggleTrackLike(key)
+                }
             }
             HitTarget::LyricSourceRow(idx) => self.lyric_source_pick(cfg, idx),
             HitTarget::LyricSourcePanel => {
@@ -5279,6 +5291,10 @@ impl IslandWindow {
             self.renderer
                 .set_lyric_hint_dot(self.audio_output_hint.as_ref().and_then(|h| h.dot));
             self.renderer.set_lyric_source_panel(source_panel);
+            let like_key = crate::config::AppConfig::track_like_key(&media.title, &media.artist);
+            self.renderer.set_like_active(
+                !media.title.trim().is_empty() && cfg.is_track_liked(&like_key),
+            );
             self.renderer.render(
                 gpu,
                 &self.dc,

@@ -424,6 +424,9 @@ pub struct AppConfig {
     /// switched off (the user's order, like aeri's preferredProviderList).
     pub lyric_source_order: Vec<LyricSource>,
     pub lyric_source_off: Vec<LyricSource>,
+    /// Tracks liked from the island's heart button: "title\u{1}artist",
+    /// trimmed and lowercase (most recent last).
+    pub liked_tracks: Vec<String>,
     pub lyric_transition: LyricTransition,
     pub lyric_transition_fallback: LyricTransition,
     pub word_karaoke_style: WordKaraokeStyle,
@@ -695,6 +698,7 @@ impl Default for AppConfig {
             lyrics_manual_source: LyricSource::QqMusic,
             lyric_source_order: LyricSource::ALL.to_vec(),
             lyric_source_off: Vec::new(),
+            liked_tracks: Vec::new(),
             lyric_transition: LyricTransition::SlideBlur,
             lyric_transition_fallback: LyricTransition::SlideBlur,
             word_karaoke_style: WordKaraokeStyle::Classic,
@@ -981,6 +985,35 @@ impl AppConfig {
         result
     }
 
+    /// The key a track is liked under (title and artist, normalised).
+    pub fn track_like_key(title: &str, artist: &str) -> String {
+        format!(
+            "{}\u{1}{}",
+            title.trim().to_lowercase(),
+            artist.trim().to_lowercase()
+        )
+    }
+
+    pub fn is_track_liked(&self, key: &str) -> bool {
+        self.liked_tracks.iter().any(|k| k == key)
+    }
+
+    /// Toggles the like of a track; returns the new state.
+    pub fn toggle_track_like(&mut self, key: &str) -> bool {
+        const LIKED_CAP: usize = 400;
+        if let Some(pos) = self.liked_tracks.iter().position(|k| k == key) {
+            self.liked_tracks.remove(pos);
+            false
+        } else {
+            self.liked_tracks.push(key.to_string());
+            if self.liked_tracks.len() > LIKED_CAP {
+                let drop_n = self.liked_tracks.len() - LIKED_CAP;
+                self.liked_tracks.drain(0..drop_n);
+            }
+            true
+        }
+    }
+
     /// The lyric sources the automatic search may use, in the user's order.
     pub fn enabled_lyric_sources(&self) -> Vec<LyricSource> {
         self.lyric_source_order
@@ -1011,6 +1044,18 @@ impl AppConfig {
             }
         }
         self.lyric_source_off = off;
+        let mut liked: Vec<String> = Vec::new();
+        for key in &self.liked_tracks {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() && !liked.iter().any(|k| k == trimmed) {
+                liked.push(trimmed.to_string());
+            }
+        }
+        if liked.len() > 400 {
+            let drop_n = liked.len() - 400;
+            liked.drain(0..drop_n);
+        }
+        self.liked_tracks = liked;
         self.ui_font_family = self.ui_font_family.trim().to_string();
         self.ui_font_size_px = self
             .ui_font_size_px

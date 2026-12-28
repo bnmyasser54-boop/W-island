@@ -493,6 +493,7 @@ pub enum HitTarget {
     BtnPlayPause,
     BtnNext,
     BtnAudioOutput,
+    BtnLike,
     BtnSettings,
     ProgressBar,
     PrevSession,
@@ -558,6 +559,7 @@ pub struct IslandLayout {
     pub btn_play: Rect,
     pub btn_next: Rect,
     pub btn_audio_output: Rect,
+    pub btn_like: Rect,
     pub btn_settings: Rect,
     pub progress_hit: Rect,
     pub progress_bar: Rect,
@@ -602,6 +604,7 @@ impl IslandLayout {
         self.btn_play = button(transport_x + SIDE_BUTTON_W);
         self.btn_next = button(transport_x + 2.0 * SIDE_BUTTON_W);
         self.btn_audio_output = Rect::default();
+        self.btn_like = Rect::default();
 
         let has_timeline = media.has_timeline();
         let (left_label, right_label) = if has_timeline {
@@ -1226,6 +1229,7 @@ pub struct IslandRenderer {
     word_karaoke_style: crate::config::WordKaraokeStyle,
     lyric_hint_dot: Option<[f32; 3]>,
     lyric_source_panel: Option<LyricSourcePanel>,
+    like_active: bool,
 
     pub layout: IslandLayout,
 }
@@ -1480,6 +1484,7 @@ impl IslandRenderer {
             word_karaoke_style: crate::config::WordKaraokeStyle::Classic,
             lyric_hint_dot: None,
             lyric_source_panel: None,
+            like_active: false,
             layout: IslandLayout::default(),
         })
     }
@@ -1492,6 +1497,11 @@ impl IslandRenderer {
     /// The lyric source panel shown over the expanded media page.
     pub fn set_lyric_source_panel(&mut self, panel: Option<LyricSourcePanel>) {
         self.lyric_source_panel = panel;
+    }
+
+    /// Whether the playing track is marked liked (the heart button).
+    pub fn set_like_active(&mut self, on: bool) {
+        self.like_active = on;
     }
 
     pub fn set_canvas_dpi(&mut self, dpi: f32) {
@@ -3021,6 +3031,7 @@ impl IslandRenderer {
                 (layout.btn_prev, HitTarget::BtnPrev),
                 (layout.btn_next, HitTarget::BtnNext),
                 (layout.btn_audio_output, HitTarget::BtnAudioOutput),
+                (layout.btn_like, HitTarget::BtnLike),
                 (layout.progress_hit, HitTarget::ProgressBar),
                 (layout.btn_page_prev, HitTarget::PrevSession),
                 (layout.btn_page_next, HitTarget::NextSession),
@@ -3294,6 +3305,7 @@ impl IslandRenderer {
             self.layout.btn_prev = Rect::default();
             self.layout.btn_next = Rect::default();
             self.layout.btn_audio_output = Rect::default();
+            self.layout.btn_like = Rect::default();
             self.layout.progress_hit = Rect::default();
             self.layout.progress_bar = Rect::default();
         } else if media.has_session {
@@ -3346,6 +3358,14 @@ impl IslandRenderer {
                 w: 28.0,
                 h: 28.0,
             };
+            // The like button mirrors the source button across the transport.
+            let like_cx = (cx - 106.0).max(pill.x + 34.0);
+            self.layout.btn_like = Rect {
+                x: like_cx - 14.0,
+                y: cy - 14.0,
+                w: 28.0,
+                h: 28.0,
+            };
         } else {
             let right_inset = if !side_mode && show_page_next { 46.0 } else { 40.0 };
             self.layout.btn_settings = Rect {
@@ -3358,6 +3378,7 @@ impl IslandRenderer {
             self.layout.btn_prev = Rect::default();
             self.layout.btn_next = Rect::default();
             self.layout.btn_audio_output = Rect::default();
+            self.layout.btn_like = Rect::default();
             self.layout.progress_hit = Rect::default();
             self.layout.progress_bar = Rect::default();
         }
@@ -6800,6 +6821,36 @@ impl IslandRenderer {
                 r.y + r.h * 0.5,
                 20.5 * scale,
                 if is_dark { 0xF4F4F5 } else { 0x18181B },
+                op,
+            );
+        }
+        if !side_mode && self.layout.btn_like.w > 1.0 {
+            let r = shift(self.layout.btn_like);
+            let hovered = hover == HitTarget::BtnLike;
+            let is_pressed = pressed == HitTarget::BtnLike;
+            let scale = if is_pressed {
+                0.91
+            } else if hovered {
+                1.06
+            } else {
+                1.0
+            };
+            let op = if hovered { 0.95 } else { 0.72 } * alpha;
+            let accent_hex = (((self.accent_rgb[0].clamp(0.0, 1.0)) * 255.0) as u32) << 16
+                | (((self.accent_rgb[1].clamp(0.0, 1.0)) * 255.0) as u32) << 8
+                | ((self.accent_rgb[2].clamp(0.0, 1.0)) * 255.0) as u32;
+            let (icon, color) = if self.like_active {
+                (IconKind::HeartFilled, accent_hex)
+            } else {
+                (IconKind::Heart, if is_dark { 0xF4F4F5 } else { 0x18181B })
+            };
+            self.svg.draw(
+                dc,
+                icon,
+                r.x + r.w * 0.5,
+                r.y + r.h * 0.5,
+                19.5 * scale,
+                color,
                 op,
             );
         }
