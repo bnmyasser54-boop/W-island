@@ -4896,7 +4896,8 @@ impl WidgetRenderer {
 
         unsafe {
             // Stars while the sky is dark; each twinkles on its own beat.
-            if night {
+            // (Only on the dark card: on the pale one they would read as dust.)
+            if night && ink.r > 0.5 {
                 for i in 0..16u32 {
                     let h1 = i.wrapping_mul(2654435761) >> 9;
                     let h2 = i.wrapping_mul(2246822519) >> 9;
