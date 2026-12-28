@@ -5,7 +5,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap1, ID2D1Brush, ID2D1DeviceContext5, ID2D1Effect, ID2D1Geometry,
+    CLSID_D2D1GaussianBlur, ID2D1Bitmap1, ID2D1Brush, ID2D1DeviceContext5, ID2D1Effect,
+    ID2D1Geometry,
     ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
     D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
@@ -1158,6 +1159,10 @@ pub struct IslandRenderer {
     search_icon_prev_bitmap: Option<ID2D1Bitmap1>,
     search_icon_prev_glyph: bool,
     search_icon_since: Instant,
+    // Strip-icon morph when the search bar opens (glyph flies left
+    // and morphs into the engine icon).
+    search_open_morph_since: Option<Instant>,
+    search_open_morph_from_dx: f32,
     // Hint word ("search"/"open") transition
     search_hint_key: String,
     search_hint_prev: String,
@@ -1396,6 +1401,8 @@ impl IslandRenderer {
             search_icon_prev_bitmap: None,
             search_icon_prev_glyph: true,
             search_icon_since: Instant::now(),
+            search_open_morph_since: None,
+            search_open_morph_from_dx: 0.0,
             search_hint_key: String::new(),
             search_hint_prev: String::new(),
             search_hint_since: Instant::now(),
@@ -1566,6 +1573,70 @@ impl IslandRenderer {
         None
     }
 
+    /// Draw a favicon bitmap blurred by `sigma_dip` (destination-space
+    /// DIP) into `rect`, via the shared Gaussian blur effect scaled by
+    /// a transform. Returns false when blur is unavailable.
+    fn draw_search_icon_blurred(
+        &mut self,
+        dc: &ID2D1DeviceContext5,
+        bmp: &ID2D1Bitmap1,
+        sigma_dip: f32,
+        rect: Rect,
+    ) -> bool {
+        if self.blur_effect.is_none() {
+            self.blur_effect = unsafe { dc.CreateEffect(&CLSID_D2D1GaussianBlur) }.ok();
+        }
+        let Some(effect) = &self.blur_effect else {
+            return false;
+        };
+        unsafe {
+            effect.SetInput(0, bmp, true);
+            let bsize = bmp.GetSize();
+            let crop = square_crop(bsize.width, bsize.height);
+            let crop_w = (crop.right - crop.left).max(1.0);
+            let scale = rect.w / crop_w;
+            let sigma_src = (sigma_dip / scale).clamp(0.0, 250.0);
+            let _ = set_effect_f32(
+                effect,
+                D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                sigma_src,
+            );
+            let _ = set_effect_u32(
+                effect,
+                D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32,
+                D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32,
+            );
+            let _ = set_effect_u32(
+                effect,
+                D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
+                D2D1_BORDER_MODE_SOFT.0 as u32,
+            );
+            let Ok(output) = effect.GetOutput() else {
+                return false;
+            };
+            let mut previous = Matrix3x2::identity();
+            dc.GetTransform(&mut previous);
+            let mine = Matrix3x2 {
+                M11: scale,
+                M12: 0.0,
+                M21: 0.0,
+                M22: scale,
+                M31: rect.x - crop.left * scale,
+                M32: rect.y - crop.top * scale,
+            };
+            dc.SetTransform(&(mine * previous));
+            let _ = dc.DrawImage(
+                &output,
+                None,
+                Some(&crop),
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                D2D1_COMPOSITE_MODE_SOURCE_OVER,
+            );
+            dc.SetTransform(&previous);
+            true
+        }
+    }
+
     /// Draw one search-icon layer (favicon bitmap or the unified glyph)
     /// with alpha / offset / scale for transitions.
     #[allow(clippy::too_many_arguments)]
@@ -1580,6 +1651,7 @@ impl IslandRenderer {
         dx: f32,
         dy: f32,
         scale: f32,
+        sigma: f32,
     ) {
         if alpha <= 0.01 {
             return;
@@ -1610,14 +1682,18 @@ impl IslandRenderer {
                     let source = square_crop(bsize.width, bsize.height);
                     unsafe {
                         dc.PushLayer(&params, None);
-                        dc.DrawBitmap(
-                            bmp,
-                            Some(&rect.d2d()),
-                            1.0,
-                            windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR,
-                            Some(&source),
-                            None,
-                        );
+                        let blurred = sigma > 0.05
+                            && self.draw_search_icon_blurred(dc, bmp, sigma, rect);
+                        if !blurred {
+                            dc.DrawBitmap(
+                                bmp,
+                                Some(&rect.d2d()),
+                                1.0,
+                                windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR,
+                                Some(&source),
+                                None,
+                            );
+                        }
                         dc.PopLayer();
                     }
                     unsafe { std::mem::ManuallyDrop::drop(&mut params.geometricMask) };
@@ -1703,37 +1779,45 @@ impl IslandRenderer {
             self.search_icon_prev_glyph = prev_snapshot_glyph;
             self.search_icon_since = Instant::now();
         }
-        let trans_dur = 0.40 / speed;
-        let t = (self.search_icon_since.elapsed().as_secs_f32() / trans_dur).clamp(0.0, 1.0);
-        let has_prev = !self.search_icon_prev_key.is_empty() && t < 1.0;
-        if has_prev {
-            // Outgoing: rises, shrinks and fades (lyric-style).
-            let out_ease = 1.0 - (-6.0 * (t * trans_dur)).exp();
-            let out_alpha = 1.0 - smoothstep(0.0, 0.55, t);
-            let prev_bmp_owned = if self.search_icon_prev_glyph {
-                None
-            } else {
-                self.search_icon_prev_bitmap.clone()
-            };
+        // --- Strip-icon morph on open: the collapsed strip's search
+        // glyph flies far left and morphs into the engine icon. ---
+        if self.search_open_morph_since.is_none() {
+            self.search_open_morph_since = Some(Instant::now());
+            self.search_open_morph_from_dx = (pill.w - 48.0).clamp(48.0, 280.0);
+        }
+        let allow_blur = !cfg.performance_mode;
+        let morph_dur = 0.9 / speed;
+        let morph_t = (self
+            .search_open_morph_since
+            .unwrap()
+            .elapsed()
+            .as_secs_f32()
+            / morph_dur)
+            .clamp(0.0, 1.0);
+        if morph_t < 1.0 {
+            let ease = 1.0 - (1.0 - morph_t).powi(3);
+            let dx_glyph = self.search_open_morph_from_dx * (1.0 - ease);
+            let arc = -5.0 * (morph_t * std::f32::consts::PI).sin();
+            let glyph_alpha = 1.0 - smoothstep(0.45, 0.92, morph_t);
             self.draw_search_icon_layer(
                 dc,
                 icon_center,
                 icon_size,
                 is_dark,
-                prev_bmp_owned.as_ref(),
-                out_alpha,
+                None,
+                glyph_alpha,
+                dx_glyph,
+                arc,
+                1.0 + 0.18 * (1.0 - morph_t),
                 0.0,
-                -7.0 * out_ease,
-                1.0 - 0.20 * out_ease,
             );
-        }
-        {
-            // Incoming: slides in from below-right, grows and fades in.
-            let in_t = smoothstep(0.06, 0.85, t);
-            let in_alpha = smoothstep(0.05, 0.45, t);
-            let from_y = 7.0 * (1.0 - in_t);
-            let from_x = 9.0 * (1.0 - t * t);
-            let scale = 0.80 + 0.20 * in_t;
+            let in_alpha = smoothstep(0.22, 0.72, morph_t);
+            let in_sigma = if allow_blur {
+                2.6 * (1.0 - smoothstep(0.15, 0.9, morph_t))
+            } else {
+                0.0
+            };
+            let in_scale = 0.84 + 0.16 * ease;
             let bmp_ref = cur_bmp.as_ref();
             self.draw_search_icon_layer(
                 dc,
@@ -1741,11 +1825,78 @@ impl IslandRenderer {
                 icon_size,
                 is_dark,
                 bmp_ref,
-                if has_prev || t < 1.0 { in_alpha } else { 1.0 },
-                from_x,
-                from_y,
-                scale,
+                in_alpha,
+                dx_glyph * 0.45,
+                arc * 0.6,
+                in_scale,
+                in_sigma,
             );
+            // Keep identity state synced so no second transition fires
+            // when the morph ends.
+            self.search_icon_key = cur_key.clone();
+            self.search_icon_prev_key.clear();
+            self.search_icon_prev_bitmap = None;
+            self.search_icon_prev_glyph = true;
+        } else {
+            let trans_dur = 0.55 / speed;
+            let t =
+                (self.search_icon_since.elapsed().as_secs_f32() / trans_dur).clamp(0.0, 1.0);
+            let has_prev = !self.search_icon_prev_key.is_empty() && t < 1.0;
+            if has_prev {
+                // Outgoing: rises, shrinks, blurs and fades (lyric-style).
+                let out_ease = 1.0 - (-6.0 * (t * trans_dur)).exp();
+                let out_alpha = 1.0 - smoothstep(0.0, 0.55, t);
+                let out_sigma = if allow_blur {
+                    3.4 * smoothstep(0.05, 0.8, t)
+                } else {
+                    0.0
+                };
+                let prev_bmp_owned = if self.search_icon_prev_glyph {
+                    None
+                } else {
+                    self.search_icon_prev_bitmap.clone()
+                };
+                self.draw_search_icon_layer(
+                    dc,
+                    icon_center,
+                    icon_size,
+                    is_dark,
+                    prev_bmp_owned.as_ref(),
+                    out_alpha,
+                    0.0,
+                    -10.0 * out_ease,
+                    1.0 - 0.25 * out_ease,
+                    out_sigma,
+                );
+            }
+            {
+                // Incoming: slides in from below-right, un-blurs, grows
+                // with a slight settle overshoot.
+                let in_t = smoothstep(0.06, 0.85, t);
+                let in_alpha = smoothstep(0.05, 0.45, t);
+                let from_y = 8.0 * (1.0 - in_t);
+                let from_x = 10.0 * (1.0 - t * t);
+                let scale =
+                    0.82 + 0.18 * in_t + 0.035 * (std::f32::consts::PI * in_t).sin();
+                let in_sigma = if allow_blur {
+                    3.4 * (1.0 - smoothstep(0.0, 0.65, t))
+                } else {
+                    0.0
+                };
+                let bmp_ref = cur_bmp.as_ref();
+                self.draw_search_icon_layer(
+                    dc,
+                    icon_center,
+                    icon_size,
+                    is_dark,
+                    bmp_ref,
+                    if has_prev || t < 1.0 { in_alpha } else { 1.0 },
+                    from_x,
+                    from_y,
+                    scale,
+                    in_sigma,
+                );
+            }
         }
 
         // --- Text ---
@@ -3553,6 +3704,8 @@ impl IslandRenderer {
             if let Some(frame) = search {
                 renderer.draw_search_bar(dc, cfg, pill, frame);
                 return;
+            } else if renderer.search_open_morph_since.is_some() {
+                renderer.search_open_morph_since = None;
             }
             if let Some(ref header) = side_header {
                 renderer.draw_side_media_header(
