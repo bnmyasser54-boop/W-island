@@ -4553,6 +4553,41 @@ impl IslandRenderer {
         }
     }
 
+    /// Draws the single-line lyric with any brush (solid, or the soft sweep's
+    /// gradient) — through the cached layout when there is one.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_direct_lyric_brush(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        text: &str,
+        cached: bool,
+        rect: D2D_RECT_F,
+        origin: D2D_POINT_2F,
+        brush: &ID2D1Brush,
+    ) {
+        if let Some(ref line_layout) = self.wave_in_cache.line_layout {
+            unsafe {
+                ID2D1RenderTarget::DrawTextLayout(
+                    dc,
+                    origin,
+                    line_layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
+                );
+            }
+        } else if cached {
+            draw_text_utf16_brush_no_snap(
+                dc,
+                &self.cached_lyric_utf16,
+                &self.fmt_compact_lyric,
+                rect,
+                brush,
+            );
+        } else {
+            draw_text_brush_no_snap(dc, text, &self.fmt_compact_lyric, rect, brush);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_lyric_slot_direct(
         &self,
@@ -4611,34 +4646,56 @@ impl IslandRenderer {
                         } else {
                             draw_text_no_snap(dc, text, &self.fmt_compact_lyric, rect, &self.solid_brush);
                         }
-                        if scan_dx > 0.25 {
-                            let sung_clip = D2D_RECT_F {
-                                left: line_left - 2.0,
-                                top: text_cy - 10.0,
-                                right: line_left + scan_dx,
-                                bottom: text_cy + 10.0,
-                            };
-                            unsafe {
-                                dc.PushAxisAlignedClip(&sung_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                                self.solid_brush.SetColor(&rgba(tone, tone, tone, alpha));
-                            }
-                            if let Some(ref line_layout) = self.wave_in_cache.line_layout {
+                        let total_w = self.wave_in_cache.total_width;
+                        let draw_classic = || {
+                            if scan_dx > 0.25 {
+                                let sung_clip = D2D_RECT_F {
+                                    left: line_left - 2.0,
+                                    top: text_cy - 10.0,
+                                    right: line_left + scan_dx,
+                                    bottom: text_cy + 10.0,
+                                };
                                 unsafe {
-                                    ID2D1RenderTarget::DrawTextLayout(
-                                        dc,
-                                        origin,
-                                        line_layout,
-                                        &self.solid_brush,
-                                        D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
-                                    );
+                                    dc.PushAxisAlignedClip(&sung_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                                    self.solid_brush.SetColor(&rgba(tone, tone, tone, alpha));
                                 }
-                            } else if cached {
-                                draw_text_utf16_no_snap(dc, &self.cached_lyric_utf16, &self.fmt_compact_lyric, rect, &self.solid_brush);
-                            } else {
-                                draw_text_no_snap(dc, text, &self.fmt_compact_lyric, rect, &self.solid_brush);
+                                self.draw_direct_lyric_brush(
+                                    dc, text, cached, rect, origin, &self.solid_brush,
+                                );
+                                unsafe {
+                                    dc.PopAxisAlignedClip();
+                                }
                             }
-                            unsafe {
-                                dc.PopAxisAlignedClip();
+                        };
+                        match self.word_karaoke_style {
+                            crate::config::WordKaraokeStyle::Classic => draw_classic(),
+                            crate::config::WordKaraokeStyle::Soft => {
+                                if scan_dx > 0.25 {
+                                    match karaoke_soft_brush(
+                                        dc, line_left, total_w, text_cy, tone, alpha, scan_dx,
+                                    ) {
+                                        Some(brush) => self.draw_direct_lyric_brush(
+                                            dc, text, cached, rect, origin, &brush,
+                                        ),
+                                        None => draw_classic(),
+                                    }
+                                }
+                            }
+                            crate::config::WordKaraokeStyle::Aeri => {
+                                let word_left_dx =
+                                    self.wave_in_cache.x_for_utf16_scan(u16_s, u16_s, 0.0);
+                                if word_left_dx > 0.25 {
+                                    if let Some(brush) = karaoke_soft_brush(
+                                        dc, line_left, total_w, text_cy, tone, alpha, word_left_dx,
+                                    ) {
+                                        self.draw_direct_lyric_brush(
+                                            dc, text, cached, rect, origin, &brush,
+                                        );
+                                    }
+                                }
+                                self.draw_karaoke_letters(
+                                    dc, tone, alpha, line_left, text_cy, u16_s, u16_e, frac, 1.0,
+                                );
                             }
                         }
                         return;
@@ -5738,30 +5795,9 @@ impl IslandRenderer {
         scan_dx: f32,
         text_cy: f32,
     ) {
-        let feather = 9.0_f32;
-        let lit_frac = (scan_dx / total_w).clamp(0.0, 1.0);
-        if lit_frac >= 0.999 {
-            unsafe {
-                self.solid_brush.SetColor(&rgba(tone, tone, tone, alpha));
-            }
-            draw_text_no_snap(dc, text, fmt, rect, &self.solid_brush);
-            return;
-        }
-        let fade_frac = ((scan_dx + feather) / total_w).clamp(0.0, 1.0);
-        let lit = rgba(tone, tone, tone, alpha);
-        let clear = rgba(tone, tone, tone, 0.0);
-        let mut stops: Vec<D2D1_GRADIENT_STOP> = Vec::with_capacity(4);
-        stops.push(D2D1_GRADIENT_STOP { position: 0.0, color: lit });
-        if lit_frac > 0.001 {
-            stops.push(D2D1_GRADIENT_STOP { position: lit_frac, color: lit });
-        }
-        stops.push(D2D1_GRADIENT_STOP { position: fade_frac.max(lit_frac + 0.001).min(1.0), color: clear });
-        if fade_frac < 0.999 {
-            stops.push(D2D1_GRADIENT_STOP { position: 1.0, color: clear });
-        }
-        match make_linear_brush(dc, line_left, line_left + total_w, text_cy, &stops) {
-            Ok(brush) => draw_text_brush_no_snap(dc, text, fmt, rect, &brush),
-            Err(_) => {
+        match karaoke_soft_brush(dc, line_left, total_w, text_cy, tone, alpha, scan_dx) {
+            Some(brush) => draw_text_brush_no_snap(dc, text, fmt, rect, &brush),
+            None => {
                 let sung_clip = D2D_RECT_F {
                     left: line_left - 2.0,
                     top: text_cy - 10.0,
@@ -5780,23 +5816,20 @@ impl IslandRenderer {
         }
     }
 
-    /// Letter wave (aeri / Better Lyrics): the passed words are a soft sweep,
-    /// the word being sung floats its letters up one by one.
+    /// The letters of the word `u16_s..u16_e`: each floats up as it lights
+    /// (the aeri / Better Lyrics letter wave). `font_ratio` scales the
+    /// cluster layout (built at the compact 11.5 font) to the line's font.
     #[allow(clippy::too_many_arguments)]
-    fn draw_aeri_karaoke_scan(
+    fn draw_karaoke_letters(
         &self,
         dc: &ID2D1DeviceContext5,
-        text: &str,
-        fmt: &IDWriteTextFormat,
-        rect: D2D_RECT_F,
         tone: f32,
         alpha: f32,
         line_left: f32,
-        total_w: f32,
+        text_cy: f32,
         u16_s: usize,
         u16_e: usize,
         frac: f32,
-        text_cy: f32,
         font_ratio: f32,
     ) {
         let cache = &self.wave_in_cache;
@@ -5807,18 +5840,11 @@ impl IslandRenderer {
                 !c.is_whitespace && c.utf16_start >= u16_s && c.utf16_end <= u16_e.max(u16_s + 1)
             })
             .collect();
-
-        let word_left_dx = cache.x_for_utf16_scan(u16_s, u16_s, 0.0) * font_ratio;
-        if word_left_dx > 0.25 {
-            self.draw_soft_karaoke_scan(
-                dc, text, fmt, rect, tone, alpha, line_left, total_w, word_left_dx, text_cy,
-            );
-        }
-
         let n = word.len();
         if n == 0 {
             return;
         }
+        let scaled = (font_ratio - 1.0).abs() > 0.002;
         let mut prev_tf = Matrix3x2::identity();
         let mut has_prev = false;
         for (i, c) in word.iter().enumerate() {
@@ -5827,22 +5853,26 @@ impl IslandRenderer {
             let a = alpha * lerp(0.42, 1.0, p);
             let px = line_left + c.x_offset * font_ratio;
             let py = text_cy + dy;
-            if !has_prev {
-                unsafe {
-                    dc.GetTransform(&mut prev_tf);
+            if scaled {
+                if !has_prev {
+                    unsafe {
+                        dc.GetTransform(&mut prev_tf);
+                    }
+                    has_prev = true;
                 }
-                has_prev = true;
+                let tf = Matrix3x2 {
+                    M11: font_ratio,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: font_ratio,
+                    M31: px * (1.0 - font_ratio),
+                    M32: py * (1.0 - font_ratio),
+                };
+                unsafe {
+                    dc.SetTransform(&(tf * prev_tf));
+                }
             }
-            let tf = Matrix3x2 {
-                M11: font_ratio,
-                M12: 0.0,
-                M21: 0.0,
-                M22: font_ratio,
-                M31: px * (1.0 - font_ratio),
-                M32: py * (1.0 - font_ratio),
-            };
             unsafe {
-                dc.SetTransform(&(tf * prev_tf));
                 self.solid_brush.SetColor(&rgba(tone, tone, tone, a));
             }
             let origin = D2D_POINT_2F { x: px, y: py - 8.5 };
@@ -5878,6 +5908,36 @@ impl IslandRenderer {
                 dc.SetTransform(&prev_tf);
             }
         }
+    }
+
+    /// Letter wave (aeri / Better Lyrics): the passed words are a soft sweep,
+    /// the word being sung floats its letters up one by one.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_aeri_karaoke_scan(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+        rect: D2D_RECT_F,
+        tone: f32,
+        alpha: f32,
+        line_left: f32,
+        total_w: f32,
+        u16_s: usize,
+        u16_e: usize,
+        frac: f32,
+        text_cy: f32,
+        font_ratio: f32,
+    ) {
+        let word_left_dx = self.wave_in_cache.x_for_utf16_scan(u16_s, u16_s, 0.0) * font_ratio;
+        if word_left_dx > 0.25 {
+            self.draw_soft_karaoke_scan(
+                dc, text, fmt, rect, tone, alpha, line_left, total_w, word_left_dx, text_cy,
+            );
+        }
+        self.draw_karaoke_letters(
+            dc, tone, alpha, line_left, text_cy, u16_s, u16_e, frac, font_ratio,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6787,7 +6847,53 @@ fn draw_text_brush_no_snap(
     rect: D2D_RECT_F,
     brush: &ID2D1Brush,
 ) {
-    crate::gfx::with_utf16(text, |wide| unsafe {
+    crate::gfx::with_utf16(text, |wide| {
+        draw_text_utf16_brush_no_snap(dc, wide, fmt, rect, brush)
+    });
+}
+
+/// The soft sweep's brush: lit up to `scan_dx`, fading to clear over half a
+/// line height. None when the line is (nearly) fully lit — draw it solid.
+fn karaoke_soft_brush(
+    dc: &ID2D1DeviceContext5,
+    line_left: f32,
+    total_w: f32,
+    text_cy: f32,
+    tone: f32,
+    alpha: f32,
+    scan_dx: f32,
+) -> Option<ID2D1LinearGradientBrush> {
+    let feather = 9.0_f32;
+    let lit_frac = (scan_dx / total_w).clamp(0.0, 1.0);
+    if lit_frac >= 0.999 {
+        return None;
+    }
+    let fade_frac = ((scan_dx + feather) / total_w).clamp(0.0, 1.0);
+    let lit = rgba(tone, tone, tone, alpha);
+    let clear = rgba(tone, tone, tone, 0.0);
+    let mut stops: Vec<D2D1_GRADIENT_STOP> = Vec::with_capacity(4);
+    stops.push(D2D1_GRADIENT_STOP { position: 0.0, color: lit });
+    if lit_frac > 0.001 {
+        stops.push(D2D1_GRADIENT_STOP { position: lit_frac, color: lit });
+    }
+    stops.push(D2D1_GRADIENT_STOP {
+        position: fade_frac.max(lit_frac + 0.001).min(1.0),
+        color: clear,
+    });
+    if fade_frac < 0.999 {
+        stops.push(D2D1_GRADIENT_STOP { position: 1.0, color: clear });
+    }
+    make_linear_brush(dc, line_left, line_left + total_w, text_cy, &stops).ok()
+}
+
+fn draw_text_utf16_brush_no_snap(
+    dc: &ID2D1DeviceContext5,
+    wide: &[u16],
+    fmt: &IDWriteTextFormat,
+    rect: D2D_RECT_F,
+    brush: &ID2D1Brush,
+) {
+    unsafe {
         let rt: &ID2D1RenderTarget = dc;
         rt.DrawText(
             wide,
@@ -6797,7 +6903,7 @@ fn draw_text_brush_no_snap(
             D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
             DWRITE_MEASURING_MODE_NATURAL,
         );
-    });
+    }
 }
 
 fn make_linear_brush(

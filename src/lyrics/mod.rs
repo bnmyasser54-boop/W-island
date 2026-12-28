@@ -355,6 +355,9 @@ pub struct LyricController {
     wbw_circuit_open: Arc<AtomicBool>,
     active_cancel: Mutex<Arc<AtomicBool>>,
     last_sig: Mutex<Option<RequestSignature>>,
+    /// A source picked for one track from the island's source button.
+    pinned_source: Mutex<Option<(String, LyricSource)>>,
+    wbw_retry_at: Mutex<Instant>,
     cmd_tx: Sender<WorkerMsg>,
     notify_hwnd: Arc<Mutex<isize>>,
 }
@@ -405,6 +408,8 @@ impl LyricController {
             wbw_circuit_open,
             active_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             last_sig: Mutex::new(None),
+            pinned_source: Mutex::new(None),
+            wbw_retry_at: Mutex::new(Instant::now()),
             cmd_tx,
             notify_hwnd,
         }
@@ -417,6 +422,39 @@ impl LyricController {
     pub fn reset_wbw_circuit(&self) {
         self.wbw_failures.store(0, Ordering::Relaxed);
         self.wbw_circuit_open.store(false, Ordering::Relaxed);
+        if let Ok(mut at) = self.wbw_retry_at.lock() {
+            *at = Instant::now();
+        }
+    }
+
+    /// Use `source` for this track only (the island's source button).
+    pub fn pin_source(&self, track_key: &str, source: LyricSource) {
+        if let Ok(mut p) = self.pinned_source.lock() {
+            *p = Some((track_key.to_string(), source));
+        }
+    }
+
+    fn pinned_for(&self, track_key: &str) -> Option<LyricSource> {
+        self.pinned_source
+            .lock()
+            .ok()
+            .and_then(|p| p.as_ref().filter(|(k, _)| k.as_str() == track_key).map(|(_, s)| *s))
+    }
+
+    /// After the breaker opened, try word-by-word again once in a while.
+    fn wbw_retry_due(&self) -> bool {
+        const WBW_RETRY_AFTER: Duration = Duration::from_secs(90);
+        match self.wbw_retry_at.lock() {
+            Ok(mut at) => {
+                if at.elapsed() >= WBW_RETRY_AFTER {
+                    *at = Instant::now();
+                    true
+                } else {
+                    false
+                }
+            }
+            Err(_) => false,
+        }
     }
 
     pub fn set_notify_hwnd(&self, hwnd: HWND) {
@@ -459,23 +497,32 @@ impl LyricController {
         let track_key = make_track_key(&media.app_id, &media.title, &media.artist);
         if cfg.word_by_word_lyrics
             && self.is_wbw_auto_disabled()
-            && self.last_sig.lock().is_ok_and(|g| {
-                g.as_ref().is_some_and(|prev| !prev.want_wbw && prev.track_key == track_key)
-            })
+            && (self.wbw_retry_due()
+                || self.last_sig.lock().is_ok_and(|g| {
+                    g.as_ref().is_some_and(|prev| !prev.want_wbw && prev.track_key == track_key)
+                }))
         {
             self.reset_wbw_circuit();
         }
+        // A source picked for this track from the island's source button.
+        let pinned = self.pinned_for(&track_key);
+        let mode = if pinned.is_some() {
+            LyricSourceMode::Manual
+        } else {
+            cfg.lyrics_source_mode
+        };
+        let manual_source = pinned.unwrap_or(cfg.lyrics_manual_source);
         let want_wbw = cfg.word_by_word_lyrics && !self.is_wbw_auto_disabled();
         let is_browser = is_browser_app(&media.app_id);
         let browser_duration_blocked = is_browser && is_non_song_duration(media.duration_secs);
         let sig = RequestSignature {
             track_revision: media.track_revision,
             track_key: track_key.clone(),
-            mode: cfg.lyrics_source_mode,
-            manual_source: if cfg.lyrics_source_mode == LyricSourceMode::Auto {
+            mode,
+            manual_source: if mode == LyricSourceMode::Auto {
                 LyricSource::QqMusic
             } else {
-                cfg.lyrics_manual_source
+                manual_source
             },
             want_wbw,
             browser_duration_blocked,
@@ -524,12 +571,7 @@ impl LyricController {
             return;
         }
 
-        let cache_key = CacheKey::from_request(
-            cfg.lyrics_source_mode,
-            cfg.lyrics_manual_source,
-            want_wbw,
-            &query,
-        );
+        let cache_key = CacheKey::from_request(mode, manual_source, want_wbw, &query);
         if let Some(retagged) =
             lookup_cached_track(&self.cache, &cache_key, media.track_revision, &track_key)
         {
@@ -549,8 +591,8 @@ impl LyricController {
             track_key,
             cache_key,
             query,
-            mode: cfg.lyrics_source_mode,
-            manual_source: cfg.lyrics_manual_source,
+            mode,
+            manual_source,
             want_wbw,
             cancel,
         })));
@@ -810,6 +852,7 @@ pub fn fetch_auto_concurrent(
         ],
         query,
         want_wbw,
+        want_wbw,
         parent_cancel,
         AUTO_FAST_WINDOW,
         primary_deadline,
@@ -828,6 +871,7 @@ pub fn fetch_auto_concurrent(
         &[LyricSource::Kugou, LyricSource::Kuwo],
         query,
         want_wbw,
+        false,
         parent_cancel,
         AUTO_FALLBACK_FAST_WINDOW,
         hard_deadline,
@@ -867,6 +911,7 @@ fn fetch_sources_batch(
     sources: &[LyricSource],
     query: &Arc<TrackQuery>,
     want_wbw: bool,
+    wait_for_wbw: bool,
     parent_cancel: &Arc<AtomicBool>,
     fast_window: Duration,
     stage_deadline: Instant,
@@ -928,7 +973,8 @@ fn fetch_sources_batch(
             return Vec::new();
         }
         let now = Instant::now();
-        let active_deadline = if results.is_empty() {
+        let have_wbw = results.iter().any(|m| has_word_by_word_data(&m.lines));
+        let active_deadline = if results.is_empty() || (wait_for_wbw && !have_wbw) {
             stage_deadline
         } else {
             fast_deadline
@@ -1006,10 +1052,17 @@ pub fn probe_lyric_sources(
     }
 }
 
+/// A word-by-word result beats a line-synced one of the same match.
+const WBW_PICK_BONUS: i32 = 15;
+
 pub fn pick_best_auto_match(results: Vec<SourceMatch>) -> Option<SourceMatch> {
     results.into_iter().max_by(|a, b| {
-        let sa = a.score + auto_source_priority_bonus(a.source);
-        let sb = b.score + auto_source_priority_bonus(b.source);
+        let sa = a.score
+            + auto_source_priority_bonus(a.source)
+            + if has_word_by_word_data(&a.lines) { WBW_PICK_BONUS } else { 0 };
+        let sb = b.score
+            + auto_source_priority_bonus(b.source)
+            + if has_word_by_word_data(&b.lines) { WBW_PICK_BONUS } else { 0 };
         sa.cmp(&sb)
             .then_with(|| source_tiebreak_rank(a.source).cmp(&source_tiebreak_rank(b.source)))
     })

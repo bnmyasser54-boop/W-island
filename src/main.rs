@@ -769,6 +769,16 @@ fn handle_island_event(
             app.cfg.save();
             app.island.mark_dirty();
         }
+        IslandEvent::PinLyricSource(source) => {
+            let snap = app.smtc.snapshot();
+            let key = crate::lyrics::make_track_key(&snap.app_id, &snap.title, &snap.artist);
+            app.lyrics.reset_wbw_circuit();
+            app.lyrics.pin_source(&key, source);
+            app.lyrics.sync_media(&snap, &app.cfg);
+            app.active_lyric = app.lyrics.current_track();
+            app.island.mark_dirty();
+            logger::info("LYRICS", &format!("Source button pinned {:?} for the track", source));
+        }
         IslandEvent::OpenUrl(url) => {
             if !url.trim().is_empty() {
                 let wide = windows::core::HSTRING::from(url.as_str());

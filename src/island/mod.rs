@@ -128,6 +128,8 @@ pub enum IslandEvent {
     SetAiExpandedStyle(crate::ai_monitor::AiExpandedStyle),
     /// Open an external URL (a search bookmark).
     OpenUrl(String),
+    /// Use this lyric source for the current track (the source button).
+    PinLyricSource(crate::config::LyricSource),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3179,7 +3181,7 @@ impl IslandWindow {
 
     /// The source button: first click names the source the lyrics came from,
     /// later clicks walk the sources that have lyrics for this track.
-    fn lyric_source_click(&mut self, media: &MediaSnapshot) {
+    fn lyric_source_click(&mut self, media: &MediaSnapshot) -> IslandEvent {
         use std::sync::atomic::Ordering;
         let track_key = crate::lyrics::make_track_key(&media.app_id, &media.title, &media.artist);
         if self.lyric_src_track != track_key {
@@ -3201,16 +3203,15 @@ impl IslandWindow {
             match self.lyric_source_now {
                 Some(src) => {
                     let wbw = self.lyric_source_wbw;
-                    let text = format!(
-                        "{} · {}",
-                        crate::i18n::tr(src.label_zh()),
-                        crate::i18n::tr(if wbw { "逐词" } else { "逐行" })
+                    self.lyric_source_hint(
+                        crate::i18n::tr(src.label_zh()).to_string(),
+                        Some(lyric_source_dot(wbw)),
+                        hold,
                     );
-                    self.lyric_source_hint(text, Some(lyric_source_dot(wbw)), hold);
                 }
                 None => self.lyric_source_hint(crate::i18n::tr("无歌词").to_string(), None, hold),
             }
-            return;
+            return IslandEvent::None;
         }
 
         if self.lyric_probe_track != track_key {
@@ -3254,18 +3255,18 @@ impl IslandWindow {
             } else {
                 self.lyric_source_hint(crate::i18n::tr("没有可用歌词源").to_string(), None, hold);
             }
-            return;
+            return IslandEvent::None;
         }
         let idx = (self.lyric_src_step as usize - 2) % found.len();
         let e = found[idx];
         let text = format!(
-            "{}/{} {} · {}",
+            "{}/{} {}",
             idx + 1,
             found.len(),
-            crate::i18n::tr(e.source.label_zh()),
-            crate::i18n::tr(if e.word_by_word { "逐词" } else { "逐行" })
+            crate::i18n::tr(e.source.label_zh())
         );
         self.lyric_source_hint(text, Some(lyric_source_dot(e.word_by_word)), hold);
+        IslandEvent::PinLyricSource(e.source)
     }
 
     pub fn on_lbutton_up(
@@ -3335,8 +3336,7 @@ impl IslandWindow {
             }
             HitTarget::BtnAudioOutput => {
                 logger::info("UI", "Clicked lyric source button");
-                self.lyric_source_click(media);
-                IslandEvent::None
+                self.lyric_source_click(media)
             }
             HitTarget::BtnSettings => {
                 logger::info("UI", "Clicked Settings button on island");
