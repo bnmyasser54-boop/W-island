@@ -105,10 +105,11 @@ pub fn parse_query<'a>(text: &str, sites: &'a [SearchSite], default_idx: usize) 
     if trimmed.is_empty() {
         return None;
     }
-    // First whitespace-delimited token, if it is a known keyword.
+    // First whitespace-delimited token, if it is a known keyword (typed in
+    // Latin or with the Arabic keyboard layout active).
     let first_end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
     let first = &trimmed[..first_end];
-    if let Some(site) = sites.iter().find(|s| s.keyword.eq_ignore_ascii_case(first)) {
+    if let Some(site) = match_keyword(first, sites) {
         let rest = trimmed[first_end..].trim_start();
         return Some((site, rest.to_string()));
     }
@@ -119,16 +120,18 @@ pub fn parse_query<'a>(text: &str, sites: &'a [SearchSite], default_idx: usize) 
 /// Split the raw search text into (consumed_prefix_chars, query_text).
 /// The keyword prefix (plus one following space) is consumed once typed:
 /// `"yt cute cat"` -> (3, "cute cat"). Without a keyword, (0, full text).
+/// The count is in chars, not bytes, so Arabic text works too.
 pub fn split_prefix(text: &str, sites: &[SearchSite]) -> (usize, String) {
-    let trimmed_start = text.len() - text.trim_start().len();
-    let rest = &text[trimmed_start..];
-    let first_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-    let first = &rest[..first_end];
-    if !first.is_empty() && sites.iter().any(|s| s.keyword.eq_ignore_ascii_case(first)) {
-        let after = &rest[first_end..];
-        let skipped = after.len() - after.trim_start().len();
+    let trimmed = text.trim_start();
+    let lead_chars = text.chars().count() - trimmed.chars().count();
+    let first_end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    let first = &trimmed[..first_end];
+    if !first.is_empty() && match_keyword(first, sites).is_some() {
+        let after = &trimmed[first_end..];
+        let skipped_chars = after.chars().count() - after.trim_start().chars().count();
         let query = after.trim_start().to_string();
-        return (trimmed_start + first_end + skipped, query);
+        let first_chars = first.chars().count();
+        return (lead_chars + first_chars + skipped_chars, query);
     }
     (0, text.to_string())
 }
@@ -265,21 +268,30 @@ pub fn looks_like_url(text: &str) -> bool {
 }
 
 /// When `text` has no site keyword in front and looks like a URL/domain,
-/// return the URL to open directly (scheme added when missing).
+/// return the URL to open directly (scheme added when missing). A URL typed
+/// with the Arabic keyboard layout is converted back to Latin first.
 pub fn direct_url(text: &str, sites: &[SearchSite]) -> Option<String> {
     let t = text.trim();
-    if t.is_empty() || !looks_like_url(t) {
+    if t.is_empty() {
         return None;
     }
     let first_end = t.find(char::is_whitespace).unwrap_or(t.len());
     let first = &t[..first_end];
-    if sites.iter().any(|s| s.keyword.eq_ignore_ascii_case(first)) {
+    if match_keyword(first, sites).is_some() {
         return None;
     }
-    if t.contains("://") {
-        return Some(t.to_string());
+    let candidate = if looks_like_url(t) {
+        t.to_string()
+    } else {
+        match arabic_layout_to_latin(t) {
+            Some(latin) if looks_like_url(&latin) => latin,
+            _ => return None,
+        }
+    };
+    if candidate.contains("://") {
+        return Some(candidate);
     }
-    let host = bare_host(t);
+    let host = bare_host(&candidate);
     let local = host.eq_ignore_ascii_case("localhost")
         || host.starts_with("127.")
         || host.starts_with("192.168.")
@@ -287,7 +299,7 @@ pub fn direct_url(text: &str, sites: &[SearchSite]) -> Option<String> {
     Some(format!(
         "{}{}",
         if local { "http://" } else { "https://" },
-        t
+        candidate
     ))
 }
 
@@ -338,6 +350,103 @@ pub fn history_completion(text: &str, history: &[String]) -> Option<String> {
         }
     }
     None
+}
+
+/// The Latin key that sits on the same physical key as the Arabic letter `c`
+/// on the Windows Arabic (101) layout, e.g. `غ` -> `y`, `ش` -> `a`.
+pub fn latin_for_arabic(c: char) -> Option<char> {
+    Some(match c {
+        // Home row: a s d f g h j k l ; '
+        'ش' => 'a', 'س' => 's', 'ي' => 'd', 'ب' => 'f', 'ل' => 'g', 'ا' => 'h',
+        'ت' => 'j', 'ن' => 'k', 'م' => 'l', 'ك' => ';', 'ط' => '\'',
+        // Top row: q w e r t y u i o p [ ]
+        'ض' => 'q', 'ص' => 'w', 'ث' => 'e', 'ق' => 'r', 'ف' => 't', 'غ' => 'y',
+        'ع' => 'u', 'ه' => 'i', 'خ' => 'o', 'ح' => 'p', 'ج' => '[', 'د' => ']',
+        // Bottom row: z x c v n m , . /
+        'ئ' => 'z', 'ء' => 'x', 'ؤ' => 'c', 'ر' => 'v', 'ى' => 'n', 'ة' => 'm',
+        'و' => ',', 'ز' => '.', 'ظ' => '/',
+        // Shift layer: hamza forms, punctuation and the key left of 1.
+        'ذ' => '`', 'أ' => 'h', 'إ' => 'y', 'آ' => 'n', '،' => 'k', '؛' => 'p',
+        '؟' => '/',
+        // Arabic-Indic digits sit on the number row.
+        '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
+        '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+        _ => return None,
+    })
+}
+
+/// Re-type `text` as if the same physical keys had been pressed on an
+/// English keyboard: `غف` -> `yt`, `شىهةث` -> `anime`. Returns None when the
+/// text has no Arabic-layout characters.
+pub fn arabic_layout_to_latin(text: &str) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        // Lam-alif is one key on the Arabic layout (B): لا / لأ / لإ / لآ.
+        if c == 'ل' && i + 1 < chars.len() {
+            let pair = match chars[i + 1] {
+                'ا' | 'آ' => Some('b'),
+                'أ' => Some('g'),
+                'إ' => Some('t'),
+                _ => None,
+            };
+            if let Some(l) = pair {
+                out.push(l);
+                changed = true;
+                i += 2;
+                continue;
+            }
+        }
+        match latin_for_arabic(c) {
+            Some(l) => {
+                out.push(l);
+                changed = true;
+            }
+            None => out.push(c),
+        }
+        i += 1;
+    }
+    if changed {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// The site whose keyword matches `token` — literally, or as typed with the
+/// Arabic keyboard layout (`غف` = `yt`). One-character keywords only match
+/// literally, so an ordinary Arabic word cannot fire a site by accident.
+fn match_keyword<'a>(token: &str, sites: &'a [SearchSite]) -> Option<&'a SearchSite> {
+    if let Some(site) = sites.iter().find(|s| s.keyword.eq_ignore_ascii_case(token)) {
+        return Some(site);
+    }
+    let latin = arabic_layout_to_latin(token)?;
+    if latin.chars().count() < 2 {
+        return None;
+    }
+    sites.iter().find(|s| s.keyword.eq_ignore_ascii_case(&latin))
+}
+
+/// True when the character is a right-to-left letter (Arabic / Hebrew).
+pub fn is_rtl_char(c: char) -> bool {
+    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
+}
+
+/// True when the first strong directional character of `text` is
+/// right-to-left, i.e. the text should be laid out right-to-left.
+pub fn is_rtl_text(text: &str) -> bool {
+    for c in text.chars() {
+        if is_rtl_char(c) {
+            return true;
+        }
+        if c.is_alphabetic() {
+            return false;
+        }
+    }
+    false
 }
 
 const FAVICON_MAX_BYTES: usize = 512 * 1024;
@@ -616,6 +725,87 @@ mod tests {
         assert_eq!(history_completion("hello", &hist), None);
         assert_eq!(history_completion("", &hist), None);
         assert_eq!(history_completion("zzz", &hist), None);
+    }
+
+    #[test]
+    fn arabic_layout_maps_keys_back_to_latin() {
+        assert_eq!(arabic_layout_to_latin("غف").as_deref(), Some("yt"));
+        assert_eq!(arabic_layout_to_latin("شىهةث").as_deref(), Some("anime"));
+        assert_eq!(
+            arabic_layout_to_latin("لهفاعلازؤخة").as_deref(),
+            Some("github.com")
+        );
+        // Latin text is left alone (None = nothing to convert).
+        assert_eq!(arabic_layout_to_latin("yt cats"), None);
+        assert_eq!(arabic_layout_to_latin(""), None);
+        // Lam-alif is the B key.
+        assert_eq!(arabic_layout_to_latin("لا").as_deref(), Some("b"));
+        // Mixed text keeps the Latin part.
+        assert_eq!(arabic_layout_to_latin("غف cats").as_deref(), Some("yt cats"));
+    }
+
+    #[test]
+    fn arabic_keyboard_keyword_is_understood() {
+        let s = sites();
+        // غف = yt (YouTube), with an Arabic query after it.
+        let (site, q) = parse_query("غف مرحبا", &s, 0).unwrap();
+        assert_eq!(site.keyword, "yt");
+        assert_eq!(q, "مرحبا");
+        // Bare keyword: opens the homepage, query empty.
+        let (site, q) = parse_query("غف", &s, 0).unwrap();
+        assert_eq!(site.keyword, "yt");
+        assert_eq!(q, "");
+        // The Arabic keyword is consumed from the displayed text; the count is
+        // in chars so Arabic queries keep a correct caret.
+        assert_eq!(split_prefix("غف مرحبا", &s), (3, "مرحبا".to_string()));
+        assert_eq!(display_text("غف مرحبا", &s), "مرحبا");
+        assert_eq!(display_caret("غف مرحبا", 8, &s), 5);
+        // A plain Arabic word is not a keyword: default engine, full text.
+        let (site, q) = parse_query("مرحبا بكم", &s, 0).unwrap();
+        assert_eq!(site.keyword, "g");
+        assert_eq!(q, "مرحبا بكم");
+        assert_eq!(split_prefix("مرحبا بكم", &s), (0, "مرحبا بكم".to_string()));
+        // One-letter keywords never match through the Arabic layout, so the
+        // Arabic word لا (which maps to b) stays a normal search.
+        let (site, q) = parse_query("لا", &s, 0).unwrap();
+        assert_eq!(site.keyword, "g");
+        assert_eq!(q, "لا");
+    }
+
+    #[test]
+    fn arabic_layout_url_and_custom_site_work() {
+        let mut s = sites();
+        s.push(SearchSite::new(
+            "anime",
+            "Anime",
+            "https://anime.example/",
+            "",
+            false,
+        ));
+        // A custom keyword typed on the Arabic keyboard (شىهةث = anime).
+        let (site, q) = parse_query("شىهةث", &s, 0).unwrap();
+        assert_eq!(site.keyword, "anime");
+        assert_eq!(q, "");
+        // A URL typed on the Arabic keyboard (github.com).
+        assert_eq!(
+            direct_url("لهفاعلازؤخة", &s),
+            Some("https://github.com".to_string())
+        );
+        // A keyword still wins over URL detection.
+        assert_eq!(direct_url("غف", &s), None);
+    }
+
+    #[test]
+    fn rtl_detection_follows_first_strong_character() {
+        assert!(is_rtl_text("مرحبا"));
+        assert!(is_rtl_text("غف مرحبا"));
+        assert!(!is_rtl_text("yt مرحبا"));
+        assert!(!is_rtl_text("hello"));
+        assert!(!is_rtl_text(""));
+        assert!(!is_rtl_text("123"));
+        assert!(!is_rtl_text("  "));
+        assert!(is_rtl_char('ش'));
+        assert!(!is_rtl_char('a'));
     }
 
     #[test]

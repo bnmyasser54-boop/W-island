@@ -1614,6 +1614,12 @@ impl IslandWindow {
             return false;
         }
         let text_len = self.search_text.chars().count();
+        // Right-to-left text (Arabic): Left/Right move the caret the other way.
+        let rtl = {
+            let sites = cfg.all_search_sites();
+            let (_, query) = crate::search::split_prefix(&self.search_text, &sites);
+            crate::search::is_rtl_text(&query)
+        };
         match vk {
             0x1B => {
                 if self.search_sel.is_some() {
@@ -1676,32 +1682,14 @@ impl IslandWindow {
                 self.dirty = true;
                 true
             }
-            0x25 => {
-                // Left (Shift extends the selection).
-                let target = if let Some((a, _)) = self.search_sel {
-                    a
-                } else {
-                    self.search_caret.saturating_sub(1)
-                };
-                if shift {
-                    self.search_select_to(target);
-                } else {
-                    self.search_sel = None;
-                    self.search_caret = target;
-                    self.search_caret_visible = true;
-                    self.search_last_blink = Instant::now();
-                    self.dirty = true;
-                }
-                true
-            }
-            0x27 => {
-                // Right: accept the completion at the end of the text, or
-                // collapse the selection to its right edge.
-                if !shift
-                    && self.search_sel.is_none()
-                    && self.search_caret == text_len
-                    && self.search_completion(cfg).is_some()
-                {
+            0x25 | 0x27 => {
+                // Left / Right: with right-to-left text the visual direction is
+                // reversed, so Left moves forward through the string. Shift
+                // extends the selection instead of moving the caret.
+                let visual_left = vk == 0x25;
+                let forward = visual_left == rtl;
+                // Right at the end of the text accepts the inline completion.
+                if !shift && forward && self.search_sel.is_none() && self.search_caret == text_len {
                     if let Some((text, caret)) = self.search_completion(cfg) {
                         self.search_text = text;
                         self.search_caret = caret;
@@ -1712,10 +1700,16 @@ impl IslandWindow {
                         return true;
                     }
                 }
-                let target = if let Some((_, b)) = self.search_sel {
-                    b
-                } else {
+                let target = if let Some((a, b)) = self.search_sel {
+                    if forward {
+                        b
+                    } else {
+                        a
+                    }
+                } else if forward {
                     (self.search_caret + 1).min(text_len)
+                } else {
+                    self.search_caret.saturating_sub(1)
                 };
                 if shift {
                     self.search_select_to(target);
@@ -1921,6 +1915,12 @@ impl IslandWindow {
         }
         let sites = cfg.all_search_sites();
         let text = &self.search_text;
+        // No inline completion over right-to-left text (it would be drawn on
+        // the wrong side of the line).
+        let (_, query) = crate::search::split_prefix(text, &sites);
+        if crate::search::is_rtl_text(&query) {
+            return None;
+        }
         if let Some(kw) = crate::search::keyword_completion(text, &sites) {
             if text.trim_start().len() == text.len() {
                 let mut s = kw;
@@ -1952,6 +1952,10 @@ impl IslandWindow {
             return None;
         }
         let sites = cfg.all_search_sites();
+        let (_, query) = crate::search::split_prefix(text, &sites);
+        if crate::search::is_rtl_text(&query) {
+            return None;
+        }
         if let Some(kw) = crate::search::keyword_completion(text, &sites) {
             let t = text.trim_start();
             if t.len() == text.len() {

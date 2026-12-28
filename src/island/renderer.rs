@@ -1804,16 +1804,33 @@ impl IslandRenderer {
             w: avail_w,
             h: pill.h - 4.0,
         };
+        // Right-to-left text (Arabic): lay it out with an RTL reading
+        // direction so it starts at the right edge, and take the caret and
+        // selection positions from the layout's own hit test.
+        let rtl = crate::search::is_rtl_text(&display);
+        let rtl_layout = if rtl {
+            build_rtl_layout(&self.dwrite_factory, &display, &self.fmt_search, avail_w, text_rect.h)
+        } else {
+            None
+        };
 
         // Selection highlight (expands from the text midline).
         if let Some((sa, sb)) = frame.sel {
             if sb > sa && !display.is_empty() {
-                let before_a: String = display.chars().take(sa).collect();
-                let before_b: String = display.chars().take(sb).collect();
-                let xa = text_x
-                    + text_measure_raw(&self.dwrite_factory, &before_a, &self.fmt_search);
-                let xb = text_x
-                    + text_measure_raw(&self.dwrite_factory, &before_b, &self.fmt_search);
+                let (xa, xb) = if let Some(layout) = &rtl_layout {
+                    let a = text_x + layout_caret_x(layout, &display, sa);
+                    let b = text_x + layout_caret_x(layout, &display, sb);
+                    (a.min(b), a.max(b))
+                } else {
+                    let before_a: String = display.chars().take(sa).collect();
+                    let before_b: String = display.chars().take(sb).collect();
+                    (
+                        text_x
+                            + text_measure_raw(&self.dwrite_factory, &before_a, &self.fmt_search),
+                        text_x
+                            + text_measure_raw(&self.dwrite_factory, &before_b, &self.fmt_search),
+                    )
+                };
                 let anim = frame.sel_anim.clamp(0.0, 1.0);
                 let sel_h = (pill.h - 12.0).max(10.0) * (0.35 + 0.65 * anim);
                 let sel_rect = Rect {
@@ -1896,10 +1913,25 @@ impl IslandRenderer {
             unsafe {
                 self.solid_brush.SetColor(&text_col);
             }
-            draw_text_no_snap(dc, &display, &self.fmt_search, text_rect.d2d(), &self.solid_brush);
+            if let Some(layout) = &rtl_layout {
+                unsafe {
+                    ID2D1RenderTarget::DrawTextLayout(
+                        dc,
+                        D2D_POINT_2F {
+                            x: text_x,
+                            y: text_rect.y,
+                        },
+                        layout,
+                        &self.solid_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    );
+                }
+            } else {
+                draw_text_no_snap(dc, &display, &self.fmt_search, text_rect.d2d(), &self.solid_brush);
+            }
             // Inline ghost completion after the typed text (Tab accepts it).
             if let Some(ghost) = frame.ghost.as_deref() {
-                if !ghost.is_empty() {
+                if !ghost.is_empty() && !rtl {
                     let typed_w =
                         text_measure_raw(&self.dwrite_factory, &display, &self.fmt_search);
                     let gx = text_x + typed_w;
@@ -1930,9 +1962,12 @@ impl IslandRenderer {
 
         // --- Caret ---
         if frame.caret_visible && !display.is_empty() && frame.sel.is_none() {
-            let before: String = display.chars().take(caret_disp).collect();
-            let before_w = text_measure_raw(&self.dwrite_factory, &before, &self.fmt_search);
-            let caret_x = text_x + before_w;
+            let caret_x = if let Some(layout) = &rtl_layout {
+                text_x + layout_caret_x(layout, &display, caret_disp)
+            } else {
+                let before: String = display.chars().take(caret_disp).collect();
+                text_x + text_measure_raw(&self.dwrite_factory, &before, &self.fmt_search)
+            };
             unsafe {
                 self.solid_brush.SetColor(&text_col);
                 dc.FillRoundedRectangle(
@@ -6540,6 +6575,53 @@ fn text_measure_raw(
         Some::<f32>(metrics.widthIncludingTrailingWhitespace)
     })
     .unwrap_or(0.0)
+}
+
+/// Lay out right-to-left search text (Arabic): the search font, a
+/// right-to-left reading direction so the line starts at the right edge.
+fn build_rtl_layout(
+    factory: &windows::Win32::Graphics::DirectWrite::IDWriteFactory,
+    text: &str,
+    fmt: &IDWriteTextFormat,
+    w: f32,
+    h: f32,
+) -> Option<windows::Win32::Graphics::DirectWrite::IDWriteTextLayout> {
+    if text.is_empty() {
+        return None;
+    }
+    crate::gfx::with_utf16(text, |wide| unsafe {
+        let layout = factory.CreateTextLayout(wide, fmt, w, h).ok()?;
+        layout
+            .SetReadingDirection(
+                windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+            )
+            .ok()?;
+        Some(layout)
+    })
+}
+
+/// Caret x (relative to the layout box) for a char index, taken from the
+/// layout's own hit test — right for right-to-left and mixed text.
+fn layout_caret_x(
+    layout: &windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
+    text: &str,
+    char_idx: usize,
+) -> f32 {
+    let utf16_pos: u32 = text
+        .chars()
+        .take(char_idx)
+        .map(|c| c.len_utf16() as u32)
+        .sum();
+    let mut px = 0.0f32;
+    let mut py = 0.0f32;
+    let mut metrics = windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS::default();
+    if unsafe { layout.HitTestTextPosition(utf16_pos, false, &mut px, &mut py, &mut metrics) }
+        .is_ok()
+    {
+        px.max(0.0)
+    } else {
+        0.0
+    }
 }
 
 fn draw_text(
