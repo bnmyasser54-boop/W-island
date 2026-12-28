@@ -5263,8 +5263,8 @@ impl IslandWindow {
 
             self.renderer
                 .set_lyric_hint_dot(self.audio_output_hint.as_ref().and_then(|h| h.dot));
-            self.renderer
-                .set_lyric_source_panel(self.lyric_source_panel_view());
+            let source_panel = self.lyric_source_panel_view();
+            self.renderer.set_lyric_source_panel(source_panel);
             self.renderer.render(
                 gpu,
                 &self.dc,
