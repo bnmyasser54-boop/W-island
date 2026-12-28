@@ -3635,9 +3635,9 @@ impl WidgetRenderer {
         let pad_x = 14.0;
         let inner_w = (pill.w - pad_x * 2.0).max(160.0);
 
-        // Header: title + hint.
-        let title = crate::i18n::tr("搜索");
-        let hint = crate::i18n::tr("输入关键词加空格快速搜索，如 yt + 空格");
+        // Header: title + hint (draw_direct_text translates internally).
+        let title = "搜索";
+        let hint = "输入关键词加空格快速搜索，如 yt + 空格";
         self.draw_direct_text(
             dc,
             title,
@@ -3713,11 +3713,7 @@ impl WidgetRenderer {
                 brush,
                 text_pri,
             );
-            let badge = if site.has_search() {
-                crate::i18n::tr("可搜索")
-            } else {
-                crate::i18n::tr("直达")
-            };
+            let badge = if site.has_search() { "可搜索" } else { "直达" };
             self.draw_direct_text(
                 dc,
                 badge,

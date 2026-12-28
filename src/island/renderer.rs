@@ -1148,6 +1148,7 @@ pub struct IslandRenderer {
     search_favicon_host: String,
     search_favicon_bitmap: Option<ID2D1Bitmap1>,
     search_favicon_bitmap_host: String,
+    dwrite_factory: windows::Win32::Graphics::DirectWrite::IDWriteFactory,
     search_icon_clip_key: (i32, i32, i32, i32, i32),
     search_icon_clip_geo: Option<windows::Win32::Graphics::Direct2D::ID2D1RoundedRectangleGeometry>,
     accent_rgb: [f32; 3],
@@ -1375,6 +1376,7 @@ impl IslandRenderer {
             search_favicon_host: String::new(),
             search_favicon_bitmap: None,
             search_favicon_bitmap_host: String::new(),
+            dwrite_factory: gpu.dwrite_factory.clone(),
             search_icon_clip_key: (-1, -1, -1, -1, -1),
             search_icon_clip_geo: None,
             accent_rgb: NEUTRAL_ACCENT,
@@ -1659,7 +1661,7 @@ impl IslandRenderer {
         // --- Caret ---
         if frame.caret_visible && !display.is_empty() {
             let before: String = display.chars().take(caret_disp).collect();
-            let before_w = text_measure_raw(dc, &before, &self.fmt_search);
+            let before_w = text_measure_raw(&self.dwrite_factory, &before, &self.fmt_search);
             let caret_x = text_x + before_w;
             unsafe {
                 self.solid_brush.SetColor(&text_col);
@@ -6088,7 +6090,7 @@ fn draw_text_no_snap(
 
 /// Measure text width without trimming (for caret positioning).
 fn text_measure_raw(
-    dc: &ID2D1DeviceContext5,
+    factory: &windows::Win32::Graphics::DirectWrite::IDWriteFactory,
     text: &str,
     fmt: &IDWriteTextFormat,
 ) -> f32 {
@@ -6096,7 +6098,6 @@ fn text_measure_raw(
         return 0.0;
     }
     crate::gfx::with_utf16(text, |wide| unsafe {
-        let factory = dc.GetFactory().ok()?;
         let layout = factory.CreateTextLayout(wide, fmt, 10000.0, 28.0).ok()?;
         let mut metrics =
             windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
