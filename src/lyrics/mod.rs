@@ -956,6 +956,56 @@ fn fetch_sources_batch(
     results
 }
 
+/// One source's answer for a track: does it have lyrics, and are they
+/// word-by-word? For the island's source button.
+#[derive(Debug, Clone, Copy)]
+pub struct LyricSourceProbe {
+    pub source: LyricSource,
+    pub found: bool,
+    pub word_by_word: bool,
+}
+
+pub const PROBE_SOURCES: [LyricSource; 8] = [
+    LyricSource::QqMusic,
+    LyricSource::Netease,
+    LyricSource::LrcLib,
+    LyricSource::Kugou,
+    LyricSource::Kuwo,
+    LyricSource::Unison,
+    LyricSource::BetterLyrics,
+    LyricSource::YouLyPlus,
+];
+
+/// Asks every source for this track, one after another, appending each answer
+/// to `out` as it comes. Runs on its own thread; bounded by `deadline`.
+pub fn probe_lyric_sources(
+    query: &TrackQuery,
+    out: &Mutex<Vec<LyricSourceProbe>>,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) {
+    for source in PROBE_SOURCES {
+        if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            break;
+        }
+        let entry = match fetch_from_source(source, query, true, cancel, deadline) {
+            Some(m) => LyricSourceProbe {
+                source,
+                found: true,
+                word_by_word: has_word_by_word_data(&m.lines),
+            },
+            None => LyricSourceProbe {
+                source,
+                found: false,
+                word_by_word: false,
+            },
+        };
+        if let Ok(mut v) = out.lock() {
+            v.push(entry);
+        }
+    }
+}
+
 pub fn pick_best_auto_match(results: Vec<SourceMatch>) -> Option<SourceMatch> {
     results.into_iter().max_by(|a, b| {
         let sa = a.score + auto_source_priority_bonus(a.source);

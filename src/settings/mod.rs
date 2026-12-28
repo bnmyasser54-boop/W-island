@@ -154,6 +154,7 @@ pub enum DropdownKind {
     LyricSourceMode,
     LyricManualSource,
     LyricTransition,
+    WordKaraokeStyle,
     WeatherProvider,
     WeatherLocationMode,
     WeatherPrimaryLayout,
@@ -252,6 +253,7 @@ impl DropdownKind {
                 "上滑位移 + 逐字放大",
                 "逐句轮播",
             ],
+            Self::WordKaraokeStyle => &["经典", "Soft", "Aeri"],
             Self::WeatherProvider => &[
                 "Open-Meteo 免费",
                 "和风天气",
@@ -428,6 +430,11 @@ impl DropdownKind {
                 LyricTransition::SlideWaveBlur => 4,
                 LyricTransition::SlideWaveScale => 5,
                 LyricTransition::LineCarousel => 6,
+            },
+            Self::WordKaraokeStyle => match cfg.word_karaoke_style {
+                crate::config::WordKaraokeStyle::Classic => 0,
+                crate::config::WordKaraokeStyle::Soft => 1,
+                crate::config::WordKaraokeStyle::Aeri => 2,
             },
             Self::WeatherProvider => WeatherProvider::ALL
                 .iter()
@@ -750,6 +757,17 @@ impl DropdownKind {
                 if cfg.lyric_transition != v {
                     cfg.lyric_transition = v;
                     cfg.lyric_transition_fallback = v;
+                    return true;
+                }
+            }
+            Self::WordKaraokeStyle => {
+                let v = match idx {
+                    1 => crate::config::WordKaraokeStyle::Soft,
+                    2 => crate::config::WordKaraokeStyle::Aeri,
+                    _ => crate::config::WordKaraokeStyle::Classic,
+                };
+                if cfg.word_karaoke_style != v {
+                    cfg.word_karaoke_style = v;
                     return true;
                 }
             }
@@ -1093,6 +1111,7 @@ pub enum ResetField {
     LyricSourceMode,
     LyricManualSource,
     LyricTransition,
+    WordKaraokeStyle,
     ExpandTrigger,
     CollapseTrigger,
     MousePassthrough,
@@ -1262,6 +1281,7 @@ impl ResetField {
                     && !cfg.dual_line_lyrics
                     && cfg.lyric_transition != def.lyric_transition
             }
+            Self::WordKaraokeStyle => cfg.word_karaoke_style != def.word_karaoke_style,
             Self::ExpandTrigger => {
                 cfg.expand_trigger != def.expand_trigger || cfg.expand_delay_ms != def.expand_delay_ms
             }
@@ -1498,6 +1518,7 @@ impl ResetField {
                 }
                 cfg.lyric_transition = def.lyric_transition;
             }
+            Self::WordKaraokeStyle => cfg.word_karaoke_style = def.word_karaoke_style,
             Self::ExpandTrigger => {
                 cfg.expand_trigger = def.expand_trigger;
                 cfg.expand_delay_ms = def.expand_delay_ms;
@@ -5448,9 +5469,9 @@ impl SettingsWindow {
         let lyric_rows = if !cfg.lyrics_enabled {
             1.0
         } else if cfg.lyrics_source_mode == LyricSourceMode::Manual {
-            7.0
+            8.0
         } else {
-            6.0
+            7.0
         };
 
         let view_top = 52.0;
@@ -5655,6 +5676,16 @@ impl SettingsWindow {
                     Some(ResetField::LyricTransition), Some((view_top, SETTINGS_H_DIP)), cfg, theme,
                 );
             }
+            lidx += 1.0;
+
+            let lr4 = Rect { x: lyric_card.x, y: lyric_card.y + row_h * lidx, w: lyric_card.w, h: row_h };
+            self.draw_dropdown_row(
+                lr4, IconKind::Karaoke, "逐字动画", "设置逐字歌词高亮推进时的动画",
+                DropdownKind::WordKaraokeStyle,
+                DropdownKind::WordKaraokeStyle.options()[DropdownKind::WordKaraokeStyle.selected_index(cfg)],
+                Some(ResetField::WordKaraokeStyle), Some((view_top, SETTINGS_H_DIP)), cfg, theme,
+            );
+            lidx += 1.0;
         }
 
         let card = Rect {

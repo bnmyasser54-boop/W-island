@@ -459,6 +459,23 @@ impl SessionPager {
     }
 }
 
+/// A short line shown in place of the artist name (the source button's hint).
+#[derive(Debug, Clone)]
+struct LyricHint {
+    text: String,
+    dot: Option<[f32; 3]>,
+    expires_at: Instant,
+}
+
+/// Blue: word by word. Yellow: line synced.
+fn lyric_source_dot(word_by_word: bool) -> [f32; 3] {
+    if word_by_word {
+        [0.30, 0.62, 1.0]
+    } else {
+        [0.98, 0.78, 0.22]
+    }
+}
+
 pub struct IslandWindow {
     pub hwnd: HWND,
     system_dpi: f32,
@@ -518,7 +535,15 @@ pub struct IslandWindow {
     last_cursor_screen: Option<(i32, i32)>,
     outside_mouse_down: bool,
     hotkey_expanded_sticky: bool,
-    audio_output_hint: Option<(String, Instant)>,
+    audio_output_hint: Option<LyricHint>,
+    lyric_probe: std::sync::Arc<std::sync::Mutex<Vec<crate::lyrics::LyricSourceProbe>>>,
+    lyric_probe_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    lyric_probe_track: String,
+    lyric_probe_running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    lyric_src_track: String,
+    lyric_src_step: u32,
+    lyric_source_now: Option<crate::config::LyricSource>,
+    lyric_source_wbw: bool,
     last_idle_clock_stamp: u32,
     dragging_seek: bool,
     seek_preview: Option<f32>,
@@ -917,6 +942,14 @@ impl IslandWindow {
                 outside_mouse_down: false,
                 hotkey_expanded_sticky: false,
                 audio_output_hint: None,
+                lyric_probe: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                lyric_probe_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                lyric_probe_track: String::new(),
+                lyric_probe_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                lyric_src_track: String::new(),
+                lyric_src_step: 0,
+                lyric_source_now: None,
+                lyric_source_wbw: false,
                 last_idle_clock_stamp: current_clock_stamp(false),
                 dragging_seek: false,
                 seek_preview: None,
@@ -3135,6 +3168,106 @@ impl IslandWindow {
         self.dirty = true;
     }
 
+    fn lyric_source_hint(&mut self, text: String, dot: Option<[f32; 3]>, hold: Duration) {
+        self.audio_output_hint = Some(LyricHint {
+            text,
+            dot,
+            expires_at: Instant::now() + hold,
+        });
+        self.dirty = true;
+    }
+
+    /// The source button: first click names the source the lyrics came from,
+    /// later clicks walk the sources that have lyrics for this track.
+    fn lyric_source_click(&mut self, media: &MediaSnapshot) {
+        use std::sync::atomic::Ordering;
+        let track_key = crate::lyrics::make_track_key(&media.app_id, &media.title, &media.artist);
+        if self.lyric_src_track != track_key {
+            self.lyric_src_track = track_key.clone();
+            self.lyric_src_step = 0;
+            self.lyric_probe_track.clear();
+            self.lyric_probe_cancel.store(true, Ordering::Relaxed);
+            self.lyric_probe_cancel =
+                Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.lyric_probe_running.store(false, Ordering::Relaxed);
+            if let Ok(mut v) = self.lyric_probe.lock() {
+                v.clear();
+            }
+        }
+        self.lyric_src_step = self.lyric_src_step.saturating_add(1);
+        let hold = Duration::from_millis(2800);
+
+        if self.lyric_src_step == 1 {
+            match self.lyric_source_now {
+                Some(src) => {
+                    let wbw = self.lyric_source_wbw;
+                    let text = format!(
+                        "{} · {}",
+                        crate::i18n::tr(src.label_zh()),
+                        crate::i18n::tr(if wbw { "逐词" } else { "逐行" })
+                    );
+                    self.lyric_source_hint(text, Some(lyric_source_dot(wbw)), hold);
+                }
+                None => self.lyric_source_hint(crate::i18n::tr("无歌词").to_string(), None, hold),
+            }
+            return;
+        }
+
+        if self.lyric_probe_track != track_key {
+            self.lyric_probe_track = track_key.clone();
+            if let Ok(mut v) = self.lyric_probe.lock() {
+                v.clear();
+            }
+            let is_browser = crate::lyrics::scoring::is_browser_app(&media.app_id);
+            let query = crate::lyrics::scoring::build_track_query_inner(
+                is_browser,
+                &media.title,
+                &media.artist,
+                &media.album,
+                media.duration_secs,
+            );
+            if !query.clean_title.is_empty() {
+                let out = Arc::clone(&self.lyric_probe);
+                let running = Arc::clone(&self.lyric_probe_running);
+                let cancel = Arc::clone(&self.lyric_probe_cancel);
+                running.store(true, Ordering::Relaxed);
+                let _ = std::thread::Builder::new()
+                    .name("wacisland-lyric-probe".into())
+                    .stack_size(1024 * 1024)
+                    .spawn(move || {
+                        logger::ensure_thread_stack_guarantee();
+                        let deadline = Instant::now() + Duration::from_secs(16);
+                        crate::lyrics::probe_lyric_sources(&query, &out, &cancel, deadline);
+                        running.store(false, Ordering::Relaxed);
+                    });
+            }
+        }
+
+        let found: Vec<crate::lyrics::LyricSourceProbe> = self
+            .lyric_probe
+            .lock()
+            .map(|v| v.iter().filter(|e| e.found).copied().collect())
+            .unwrap_or_default();
+        if found.is_empty() {
+            if self.lyric_probe_running.load(Ordering::Relaxed) {
+                self.lyric_source_hint(crate::i18n::tr("正在检测歌词源…").to_string(), None, hold);
+            } else {
+                self.lyric_source_hint(crate::i18n::tr("没有可用歌词源").to_string(), None, hold);
+            }
+            return;
+        }
+        let idx = (self.lyric_src_step as usize - 2) % found.len();
+        let e = found[idx];
+        let text = format!(
+            "{}/{} {} · {}",
+            idx + 1,
+            found.len(),
+            crate::i18n::tr(e.source.label_zh()),
+            crate::i18n::tr(if e.word_by_word { "逐词" } else { "逐行" })
+        );
+        self.lyric_source_hint(text, Some(lyric_source_dot(e.word_by_word)), hold);
+    }
+
     pub fn on_lbutton_up(
         &mut self,
         x_px: i32,
@@ -3201,12 +3334,8 @@ impl IslandWindow {
                 IslandEvent::MediaCmd(MediaCommand::Next)
             }
             HitTarget::BtnAudioOutput => {
-                logger::info("UI", "Clicked Audio Output switch");
-                if let Some(res) = crate::audio::cycle_default_audio_output() {
-                    self.audio_output_hint =
-                        Some((res.device_name, Instant::now() + Duration::from_millis(2200)));
-                    self.dirty = true;
-                }
+                logger::info("UI", "Clicked lyric source button");
+                self.lyric_source_click(media);
                 IslandEvent::None
             }
             HitTarget::BtnSettings => {
@@ -3942,6 +4071,9 @@ impl IslandWindow {
         spectrum_levels: [f32; SPECTRUM_BANDS],
         lyric_track: Option<&LyricTrack>,
     ) {
+        self.lyric_source_now = lyric_track.map(|t| t.source);
+        self.lyric_source_wbw = lyric_track
+            .is_some_and(|t| crate::lyrics::lrc::has_word_by_word_data(&t.lines));
         let font_gen = crate::gfx::ui_font_generation();
         if self.font_gen != font_gen {
             let rebuilt = IslandRenderer::new(gpu, &self.dc, self.dpi);
@@ -3981,8 +4113,8 @@ impl IslandWindow {
         if self.needs_gpu_recovery {
             return;
         }
-        if let Some((_, exp)) = &self.audio_output_hint {
-            if Instant::now() >= *exp {
+        if let Some(hint) = &self.audio_output_hint {
+            if Instant::now() >= hint.expires_at {
                 self.audio_output_hint = None;
                 self.dirty = true;
             }
@@ -5063,6 +5195,8 @@ impl IslandWindow {
             };
             let weather_bg_hook: Option<&mut dyn FnMut(Rect) -> bool> = if use_weather_gpu_bg { Some(&mut bg_fn) } else { None };
 
+            self.renderer
+                .set_lyric_hint_dot(self.audio_output_hint.as_ref().and_then(|h| h.dot));
             self.renderer.render(
                 gpu,
                 &self.dc,
@@ -5124,7 +5258,7 @@ impl IslandWindow {
                 self.pager.blur_pulse.max(if self.banner_phase != 0 { 1.0 - self.banner_opacity } else { 0.0 }),
                 lyric_render,
                 xiaoyu_frame.as_ref(),
-                self.audio_output_hint.as_ref().map(|(s, _)| s.as_str()),
+                self.audio_output_hint.as_ref().map(|h| h.text.as_str()),
                 expanded_width,
                 side_shape,
                 self.side_outline.as_ref().map(|(_, geometry)| geometry),

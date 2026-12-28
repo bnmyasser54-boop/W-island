@@ -233,6 +233,11 @@ pub(super) const ITEMS: &[(SettingsTab, &str, &str)] = &[
         "调整顶部和底部模式下的展开卡片宽度",
     ),
     (
+        SettingsTab::Media,
+        "逐字动画",
+        "设置逐字歌词高亮推进时的动画",
+    ),
+    (
         SettingsTab::Layout,
         "媒体卡片宽度",
         "展开后的媒体播放卡片有多宽",

@@ -7,13 +7,15 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap1, ID2D1Brush, ID2D1DeviceContext5, ID2D1Effect,
     ID2D1Geometry,
-    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1LinearGradientBrush, ID2D1RadialGradientBrush, ID2D1RenderTarget,
+    ID2D1SolidColorBrush,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
     D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
     D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED, D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED,
     D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR,
-    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
     D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_DEFAULT,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -1198,6 +1200,8 @@ pub struct IslandRenderer {
     widget_renderer: crate::widgets::WidgetRenderer,
     wave_out_cache: CachedWaveLayout,
     wave_in_cache: CachedWaveLayout,
+    word_karaoke_style: crate::config::WordKaraokeStyle,
+    lyric_hint_dot: Option<[f32; 3]>,
 
     pub layout: IslandLayout,
 }
@@ -1449,8 +1453,15 @@ impl IslandRenderer {
             widget_renderer: crate::widgets::WidgetRenderer::new(gpu, dc)?,
             wave_out_cache: CachedWaveLayout::default(),
             wave_in_cache: CachedWaveLayout::default(),
+            word_karaoke_style: crate::config::WordKaraokeStyle::Classic,
+            lyric_hint_dot: None,
             layout: IslandLayout::default(),
         })
+    }
+
+    /// Colour of the dot drawn before the hint line (the lyric source button).
+    pub fn set_lyric_hint_dot(&mut self, dot: Option<[f32; 3]>) {
+        self.lyric_hint_dot = dot;
     }
 
     pub fn set_canvas_dpi(&mut self, dpi: f32) {
@@ -3203,6 +3214,7 @@ impl IslandRenderer {
         weather_bg_hook: Option<&mut dyn FnMut(Rect) -> bool>,
     ) {
         self.sync_toast_bitmaps(dc, toast);
+        self.word_karaoke_style = cfg.word_karaoke_style;
         self.cover_glow_transition = cover_transition;
         let accent_reveal = if media.has_session {
             1.0 - cover_transition
@@ -5348,15 +5360,30 @@ impl IslandRenderer {
                 right: header.title.x + header.title.w,
                 bottom: header.title.y + header.title.h + 16.0,
             };
+            let hint_dot = self.lyric_hint_dot;
+            let text_left = header.title.x + if hint_dot.is_some() { 10.0 } else { 0.0 };
             unsafe {
                 dc.PushAxisAlignedClip(&artist_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                if let Some(rgb) = hint_dot {
+                    let dot = D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: header.title.x + 3.5,
+                            y: header.title.y + header.title.h + 8.0,
+                        },
+                        radiusX: 3.0,
+                        radiusY: 3.0,
+                    };
+                    self.solid_brush
+                        .SetColor(&rgba(rgb[0], rgb[1], rgb[2], 0.95 * artist_alpha));
+                    dc.FillEllipse(&dot, &self.solid_brush);
+                }
                 self.solid_brush.SetColor(&color);
                 draw_text(
                     dc,
                     metadata,
                     &self.fmt_exp_artist,
                     D2D_RECT_F {
-                        left: header.title.x,
+                        left: text_left,
                         top: header.title.y + header.title.h,
                         right: header.title.x + header.expanded_title_lane,
                         bottom: header.title.y + header.title.h + 16.0,
@@ -5695,6 +5722,164 @@ impl IslandRenderer {
         }
     }
 
+    /// Soft word-by-word sweep: the lit part is a linear-gradient brush whose
+    /// leading edge fades over half a line height (Wolf-v's soft karaoke).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_soft_karaoke_scan(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+        rect: D2D_RECT_F,
+        tone: f32,
+        alpha: f32,
+        line_left: f32,
+        total_w: f32,
+        scan_dx: f32,
+        text_cy: f32,
+    ) {
+        let feather = 9.0_f32;
+        let lit_frac = (scan_dx / total_w).clamp(0.0, 1.0);
+        if lit_frac >= 0.999 {
+            unsafe {
+                self.solid_brush.SetColor(&rgba(tone, tone, tone, alpha));
+            }
+            draw_text_no_snap(dc, text, fmt, rect, &self.solid_brush);
+            return;
+        }
+        let fade_frac = ((scan_dx + feather) / total_w).clamp(0.0, 1.0);
+        let lit = rgba(tone, tone, tone, alpha);
+        let clear = rgba(tone, tone, tone, 0.0);
+        let mut stops: Vec<D2D1_GRADIENT_STOP> = Vec::with_capacity(4);
+        stops.push(D2D1_GRADIENT_STOP { position: 0.0, color: lit });
+        if lit_frac > 0.001 {
+            stops.push(D2D1_GRADIENT_STOP { position: lit_frac, color: lit });
+        }
+        stops.push(D2D1_GRADIENT_STOP { position: fade_frac.max(lit_frac + 0.001).min(1.0), color: clear });
+        if fade_frac < 0.999 {
+            stops.push(D2D1_GRADIENT_STOP { position: 1.0, color: clear });
+        }
+        match make_linear_brush(dc, line_left, line_left + total_w, text_cy, &stops) {
+            Ok(brush) => draw_text_brush_no_snap(dc, text, fmt, rect, &brush),
+            Err(_) => {
+                let sung_clip = D2D_RECT_F {
+                    left: line_left - 2.0,
+                    top: text_cy - 10.0,
+                    right: line_left + scan_dx,
+                    bottom: text_cy + 10.0,
+                };
+                unsafe {
+                    dc.PushAxisAlignedClip(&sung_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    self.solid_brush.SetColor(&rgba(tone, tone, tone, alpha));
+                }
+                draw_text_no_snap(dc, text, fmt, rect, &self.solid_brush);
+                unsafe {
+                    dc.PopAxisAlignedClip();
+                }
+            }
+        }
+    }
+
+    /// Letter wave (aeri / Better Lyrics): the passed words are a soft sweep,
+    /// the word being sung floats its letters up one by one.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_aeri_karaoke_scan(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+        rect: D2D_RECT_F,
+        tone: f32,
+        alpha: f32,
+        line_left: f32,
+        total_w: f32,
+        u16_s: usize,
+        u16_e: usize,
+        frac: f32,
+        text_cy: f32,
+        font_ratio: f32,
+    ) {
+        let cache = &self.wave_in_cache;
+        let word: Vec<&WaveCluster> = cache
+            .clusters
+            .iter()
+            .filter(|c| {
+                !c.is_whitespace && c.utf16_start >= u16_s && c.utf16_end <= u16_e.max(u16_s + 1)
+            })
+            .collect();
+
+        let word_left_dx = cache.x_for_utf16_scan(u16_s, u16_s, 0.0) * font_ratio;
+        if word_left_dx > 0.25 {
+            self.draw_soft_karaoke_scan(
+                dc, text, fmt, rect, tone, alpha, line_left, total_w, word_left_dx, text_cy,
+            );
+        }
+
+        let n = word.len();
+        if n == 0 {
+            return;
+        }
+        let mut prev_tf = Matrix3x2::identity();
+        let mut has_prev = false;
+        for (i, c) in word.iter().enumerate() {
+            let p = (frac * n as f32 - i as f32).clamp(0.0, 1.0);
+            let dy = -2.4 * (p * std::f32::consts::PI).sin();
+            let a = alpha * lerp(0.42, 1.0, p);
+            let px = line_left + c.x_offset * font_ratio;
+            let py = text_cy + dy;
+            if !has_prev {
+                unsafe {
+                    dc.GetTransform(&mut prev_tf);
+                }
+                has_prev = true;
+            }
+            let tf = Matrix3x2 {
+                M11: font_ratio,
+                M12: 0.0,
+                M21: 0.0,
+                M22: font_ratio,
+                M31: px * (1.0 - font_ratio),
+                M32: py * (1.0 - font_ratio),
+            };
+            unsafe {
+                dc.SetTransform(&(tf * prev_tf));
+                self.solid_brush.SetColor(&rgba(tone, tone, tone, a));
+            }
+            let origin = D2D_POINT_2F { x: px, y: py - 8.5 };
+            if let Some(ref cl) = c.layout {
+                unsafe {
+                    ID2D1RenderTarget::DrawTextLayout(
+                        dc,
+                        origin,
+                        cl,
+                        &self.solid_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
+                    );
+                }
+            } else {
+                let slice = &cache.wide[c.utf16_start..c.utf16_end];
+                let char_rect = D2D_RECT_F {
+                    left: origin.x,
+                    top: origin.y,
+                    right: origin.x + c.width * font_ratio + 8.0,
+                    bottom: origin.y + 17.0,
+                };
+                draw_text_utf16_no_snap(
+                    dc,
+                    slice,
+                    &self.fmt_compact_lyric_leading,
+                    char_rect,
+                    &self.solid_brush,
+                );
+            }
+        }
+        if has_prev {
+            unsafe {
+                dc.SetTransform(&prev_tf);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_dual_text_scaled(
         &self,
@@ -5745,20 +5930,38 @@ impl IslandRenderer {
                         .SetColor(&rgba(tone, tone, tone, alpha * 0.42));
                 }
                 draw_text_no_snap(dc, text, fmt, rect, &self.solid_brush);
-                if scan_dx > 0.25 {
-                    let sung_clip = D2D_RECT_F {
-                        left: line_left - 2.0,
-                        top: text_cy - 10.0,
-                        right: line_left + scan_dx,
-                        bottom: text_cy + 10.0,
-                    };
-                    unsafe {
-                        dc.PushAxisAlignedClip(&sung_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                        self.solid_brush.SetColor(&rgba(tone, tone, tone, alpha));
+                match self.word_karaoke_style {
+                    crate::config::WordKaraokeStyle::Soft => {
+                        if scan_dx > 0.25 {
+                            self.draw_soft_karaoke_scan(
+                                dc, text, fmt, rect, tone, alpha, line_left, total_w, scan_dx,
+                                text_cy,
+                            );
+                        }
                     }
-                    draw_text_no_snap(dc, text, fmt, rect, &self.solid_brush);
-                    unsafe {
-                        dc.PopAxisAlignedClip();
+                    crate::config::WordKaraokeStyle::Aeri => {
+                        self.draw_aeri_karaoke_scan(
+                            dc, text, fmt, rect, tone, alpha, line_left, total_w, u16_s, u16_e,
+                            frac, text_cy, font_ratio,
+                        );
+                    }
+                    crate::config::WordKaraokeStyle::Classic => {
+                        if scan_dx > 0.25 {
+                            let sung_clip = D2D_RECT_F {
+                                left: line_left - 2.0,
+                                top: text_cy - 10.0,
+                                right: line_left + scan_dx,
+                                bottom: text_cy + 10.0,
+                            };
+                            unsafe {
+                                dc.PushAxisAlignedClip(&sung_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                                self.solid_brush.SetColor(&rgba(tone, tone, tone, alpha));
+                            }
+                            draw_text_no_snap(dc, text, fmt, rect, &self.solid_brush);
+                            unsafe {
+                                dc.PopAxisAlignedClip();
+                            }
+                        }
                     }
                 }
                 if use_scale {
@@ -6574,6 +6777,49 @@ fn draw_text_no_snap(
     brush: &ID2D1SolidColorBrush,
 ) {
     crate::gfx::with_utf16(text, |wide| draw_text_utf16_no_snap(dc, wide, fmt, rect, brush));
+}
+
+/// Like `draw_text_no_snap`, with any brush (a gradient brush, for the soft sweep).
+fn draw_text_brush_no_snap(
+    dc: &ID2D1DeviceContext5,
+    text: &str,
+    fmt: &IDWriteTextFormat,
+    rect: D2D_RECT_F,
+    brush: &ID2D1Brush,
+) {
+    crate::gfx::with_utf16(text, |wide| unsafe {
+        let rt: &ID2D1RenderTarget = dc;
+        rt.DrawText(
+            wide,
+            fmt,
+            &rect,
+            brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+    });
+}
+
+fn make_linear_brush(
+    dc: &ID2D1DeviceContext5,
+    x0: f32,
+    x1: f32,
+    y: f32,
+    stops: &[D2D1_GRADIENT_STOP],
+) -> windows::core::Result<ID2D1LinearGradientBrush> {
+    unsafe {
+        let rt: &ID2D1RenderTarget = dc;
+        let coll =
+            rt.CreateGradientStopCollection(stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F { x: x0, y },
+            endPoint: D2D_POINT_2F {
+                x: x1.max(x0 + 1.0),
+                y,
+            },
+        };
+        dc.CreateLinearGradientBrush(&props, None, &coll)
+    }
 }
 
 /// Measure text width without trimming (for caret positioning).

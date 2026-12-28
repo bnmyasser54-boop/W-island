@@ -274,6 +274,23 @@ pub enum LyricTransition {
     LineCarousel,
 }
 
+/// How the word-by-word highlight moves across a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WordKaraokeStyle {
+    /// Hard clipped sweep (the original look).
+    Classic,
+    /// Feathered leading edge — the soft sweep from Wolf-v.
+    Soft,
+    /// Letter wave: each letter floats up as it lights, the word pops (aeri / Better Lyrics).
+    Aeri,
+}
+
+impl Default for WordKaraokeStyle {
+    fn default() -> Self {
+        Self::Classic
+    }
+}
+
 fn deserialize_smtc_manual_source_ids<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: Deserializer<'de>,
@@ -392,6 +409,7 @@ pub struct AppConfig {
     pub lyrics_manual_source: LyricSource,
     pub lyric_transition: LyricTransition,
     pub lyric_transition_fallback: LyricTransition,
+    pub word_karaoke_style: WordKaraokeStyle,
     pub widget_order: Vec<WidgetKind>,
     pub sidebar_order: Vec<WidgetKind>,
     pub resource_widget_enabled: bool,
@@ -660,6 +678,7 @@ impl Default for AppConfig {
             lyrics_manual_source: LyricSource::QqMusic,
             lyric_transition: LyricTransition::SlideBlur,
             lyric_transition_fallback: LyricTransition::SlideBlur,
+            word_karaoke_style: WordKaraokeStyle::Classic,
             widget_order: Vec::new(),
             sidebar_order: WidgetKind::DEFAULT_SIDEBAR_ORDER.to_vec(),
             resource_widget_enabled: false,
