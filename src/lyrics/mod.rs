@@ -805,6 +805,8 @@ pub fn fetch_auto_concurrent(
             LyricSource::Netease,
             LyricSource::LrcLib,
             LyricSource::Unison,
+            LyricSource::BetterLyrics,
+            LyricSource::YouLyPlus,
         ],
         query,
         want_wbw,

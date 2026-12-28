@@ -242,7 +242,7 @@ impl DropdownKind {
                 "文件中转站",
             ],
             Self::LyricSourceMode => &["自动选择", "手动选择"],
-            Self::LyricManualSource => &["QQ 音乐", "网易云音乐", "LRCLIB", "酷狗音乐", "酷我音乐", "Unison"],
+            Self::LyricManualSource => &["QQ 音乐", "网易云音乐", "LRCLIB", "酷狗音乐", "酷我音乐", "Unison", "BetterLyrics", "YouLyPlus"],
             Self::LyricTransition => &[
                 "向上滑入滑出 + 模糊",
                 "向上位移滑入滑出",
@@ -417,6 +417,8 @@ impl DropdownKind {
                 LyricSource::Kugou => 3,
                 LyricSource::Kuwo => 4,
                 LyricSource::Unison => 5,
+                LyricSource::BetterLyrics => 6,
+                LyricSource::YouLyPlus => 7,
             },
             Self::LyricTransition => match cfg.effective_lyric_transition() {
                 LyricTransition::SlideBlur => 0,
@@ -717,6 +719,8 @@ impl DropdownKind {
                     3 => LyricSource::Kugou,
                     4 => LyricSource::Kuwo,
                     5 => LyricSource::Unison,
+                    6 => LyricSource::BetterLyrics,
+                    7 => LyricSource::YouLyPlus,
                     _ => LyricSource::QqMusic,
                 };
                 if cfg.lyrics_manual_source != v {

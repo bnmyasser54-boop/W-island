@@ -10,10 +10,11 @@ use serde::Deserialize;
 use crate::config::LyricSource;
 use crate::lyrics::http::{http_get, http_post, url_encode};
 use crate::lyrics::lrc::{
-    attach_translations, clean_lyric_body, evaluate_lyric_quality,
-    finalize_sorted_timed_lines, has_cjk_ideograph, has_kana_or_hangul, has_word_by_word_data,
+    attach_translations, clean_lyric_body, evaluate_lyric_quality, finalize_sorted_timed_lines,
+    finalize_yrc_line, has_cjk_ideograph, has_kana_or_hangul, has_word_by_word_data,
     into_trimmed_string, is_credit_line, is_non_lyric_placeholder, is_pure_zh, parse_lrc,
-    parse_netease_yrc, parse_qq_yrc, unescape_lrc_entities, LyricLine,
+    parse_netease_yrc, parse_qq_yrc, parse_ttml_lyrics, unescape_lrc_entities, LyricLine,
+    LyricWord,
 };
 use crate::lyrics::scoring::{parse_cn_interval_secs, score_candidate, CandidateMeta, TrackQuery};
 
@@ -331,6 +332,8 @@ pub fn fetch_from_source(
         LyricSource::Kugou => fetch_kugou(query, cancel, deadline),
         LyricSource::Kuwo => fetch_kuwo(query, cancel, deadline),
         LyricSource::Unison => fetch_unison(query, cancel, deadline),
+        LyricSource::BetterLyrics => fetch_betterlyrics(query, cancel, deadline),
+        LyricSource::YouLyPlus => fetch_youlyplus(query, cancel, deadline),
     }
 }
 
@@ -1044,6 +1047,186 @@ fn fetch_unison(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> O
     None
 }
 
+/// The TTML out of a BetterLyrics API body: raw XML, or a JSON envelope
+/// `{"ttml": "..."}`.
+fn betterlyrics_ttml(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    if trimmed.starts_with('<') {
+        return trimmed.to_string();
+    }
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(v) => v
+            .get("ttml")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string(),
+        Err(_) => String::new(),
+    }
+}
+
+/// BetterLyrics public API (lyrics-api.boidu.dev) — word-level TTML keyed by
+/// title / artist.
+fn fetch_betterlyrics(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Option<SourceMatch> {
+    let title = query.clean_title.as_str();
+    let artist = query.clean_artist.as_str();
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+    let path = format!(
+        "/getLyrics?s={}&a={}&al={}&d={}",
+        url_encode(title),
+        url_encode(artist),
+        url_encode(""),
+        query.duration_secs.round().max(0.0) as i64
+    );
+    let Some((status, body)) = http_get(
+        "lyrics-api.boidu.dev",
+        &path,
+        "Accept: application/json\r\n",
+        cancel,
+        deadline,
+    ) else {
+        return None;
+    };
+    if status != 200 {
+        return None;
+    }
+    let ttml = betterlyrics_ttml(&body);
+    if ttml.trim().is_empty() {
+        return None;
+    }
+    let lines = parse_ttml_lyrics(&ttml);
+    if lines.is_empty() {
+        return None;
+    }
+    let meta = CandidateMeta {
+        title: title.to_string(),
+        artist: artist.to_string(),
+        album: String::new(),
+        duration_secs: Some(query.duration_secs).filter(|d| *d > 1.0),
+    };
+    let meta_score = score_candidate(query, &meta)?;
+    finish_match_lines(
+        LyricSource::BetterLyrics,
+        meta_score,
+        lines,
+        meta.duration_secs,
+        meta.title,
+        meta.artist,
+    )
+}
+
+/// YouLyPlus v2 (`{ "type": "Word", "lyrics": [{ time, duration, text,
+/// syllabus: [{ time, duration, text }] }] }`) — times in milliseconds,
+/// `syllabus` holds the per-syllable timings.
+fn parse_youlyplus_json(body: &[u8]) -> Vec<LyricLine> {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(lyrics) = v.get("lyrics").and_then(|l| l.as_array()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<LyricLine> = Vec::new();
+    for line in lyrics {
+        let Some(time_ms) = line.get("time").and_then(|t| t.as_f64()) else {
+            continue;
+        };
+        let raw_text = line
+            .get("text")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string();
+        if raw_text.trim().is_empty() {
+            continue;
+        }
+        let mut words: Vec<LyricWord> = Vec::new();
+        let mut cursor = 0usize;
+        if let Some(syllables) = line.get("syllabus").and_then(|s| s.as_array()) {
+            for syl in syllables {
+                let (Some(t), Some(txt)) = (
+                    syl.get("time").and_then(|x| x.as_f64()),
+                    syl.get("text").and_then(|x| x.as_str()),
+                ) else {
+                    continue;
+                };
+                if txt.is_empty() {
+                    continue;
+                }
+                let dur = syl.get("duration").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                let start = t / 1000.0;
+                let end = ((t + dur.max(0.0)) / 1000.0).max(start + 0.02);
+                let n = txt.encode_utf16().count();
+                words.push(LyricWord {
+                    start_secs: start,
+                    end_secs: end,
+                    utf16_start: cursor,
+                    utf16_end: cursor + n,
+                });
+                cursor += n;
+            }
+        }
+        // Keep syllable timing only when it covers the whole line text.
+        if cursor != raw_text.encode_utf16().count() {
+            words.clear();
+        }
+        let start_ms = time_ms.round().max(0.0) as u64;
+        if let Some(l) = finalize_yrc_line(start_ms, raw_text, words) {
+            out.push(l);
+        }
+    }
+    out.sort_by(|a, b| a.time_secs.total_cmp(&b.time_secs));
+    out
+}
+
+/// YouLyPlus v2 (lyricsplus.binimum.org) — per-syllable timings, keyed by
+/// title / artist.
+fn fetch_youlyplus(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Option<SourceMatch> {
+    let title = query.clean_title.as_str();
+    let artist = query.clean_artist.as_str();
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+    let path = format!(
+        "/v2/lyrics/get?title={}&artist={}&album={}&duration={}",
+        url_encode(title),
+        url_encode(artist),
+        url_encode(""),
+        query.duration_secs.round().max(0.0) as i64
+    );
+    let Some((status, body)) = http_get(
+        "lyricsplus.binimum.org",
+        &path,
+        "Accept: application/json\r\n",
+        cancel,
+        deadline,
+    ) else {
+        return None;
+    };
+    if status != 200 {
+        return None;
+    }
+    let lines = parse_youlyplus_json(&body);
+    if lines.is_empty() {
+        return None;
+    }
+    let meta = CandidateMeta {
+        title: title.to_string(),
+        artist: artist.to_string(),
+        album: String::new(),
+        duration_secs: Some(query.duration_secs).filter(|d| *d > 1.0),
+    };
+    let meta_score = score_candidate(query, &meta)?;
+    finish_match_lines(
+        LyricSource::YouLyPlus,
+        meta_score,
+        lines,
+        meta.duration_secs,
+        meta.title,
+        meta.artist,
+    )
+}
+
 fn fetch_kugou(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Option<SourceMatch> {
     let mut tried_hashes: HashSet<String> = HashSet::new();
 
@@ -1446,6 +1629,34 @@ fn decode_base64_utf8(input: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youlyplus_json_gives_word_timed_lines() {
+        let body = br#"{"type":"Word","lyrics":[
+            {"time":1000,"duration":2000,"text":"Hello world","syllabus":[
+                {"time":1000,"duration":500,"text":"Hello"},{"time":1500,"duration":500,"text":" world"}]},
+            {"time":3000,"duration":2000,"text":"Second line"}]}"#;
+        let lines = parse_youlyplus_json(body);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "Hello world");
+        assert_eq!(lines[0].time_secs, 1.0);
+        assert_eq!(lines[0].words.len(), 2);
+        assert_eq!(lines[0].words[0].start_secs, 1.0);
+        assert_eq!(lines[0].words[0].end_secs, 1.5);
+        assert_eq!((lines[0].words[0].utf16_start, lines[0].words[0].utf16_end), (0, 5));
+        assert_eq!((lines[0].words[1].utf16_start, lines[0].words[1].utf16_end), (5, 11));
+        assert!(lines[1].words.is_empty());
+        assert!(parse_youlyplus_json(b"not json").is_empty());
+    }
+
+    #[test]
+    fn betterlyrics_body_accepts_raw_ttml_or_a_json_envelope() {
+        let ttml = "<tt><body><div><p begin=\"00:01.000\" end=\"00:03.000\">Hello</p></div></body></tt>";
+        assert_eq!(betterlyrics_ttml(ttml.as_bytes()), ttml);
+        let json = serde_json::json!({ "ttml": ttml }).to_string();
+        assert_eq!(betterlyrics_ttml(json.as_bytes()), ttml);
+        assert!(betterlyrics_ttml(b"not json").is_empty());
+    }
 
     #[test]
     fn decodes_base64_utf8_and_normalizes_kuwo_json() {

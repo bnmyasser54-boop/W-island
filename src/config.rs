@@ -244,6 +244,8 @@ pub enum LyricSource {
     Kugou,
     Kuwo,
     Unison,
+    BetterLyrics,
+    YouLyPlus,
 }
 
 impl LyricSource {
@@ -255,6 +257,8 @@ impl LyricSource {
             Self::Kugou => "酷狗音乐",
             Self::Kuwo => "酷我音乐",
             Self::Unison => "Unison",
+            Self::BetterLyrics => "BetterLyrics",
+            Self::YouLyPlus => "YouLyPlus",
         }
     }
 }

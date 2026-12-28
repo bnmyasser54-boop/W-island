@@ -383,7 +383,7 @@ fn push_yrc_word(
     });
 }
 
-fn finalize_yrc_line(line_start_ms: u64, text: String, mut words: Vec<LyricWord>) -> Option<LyricLine> {
+pub fn finalize_yrc_line(line_start_ms: u64, text: String, mut words: Vec<LyricWord>) -> Option<LyricLine> {
     let clean_text = text.trim().to_string();
     if clean_text.is_empty() {
         return None;
