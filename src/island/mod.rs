@@ -74,6 +74,8 @@ const PASSTHROUGH_FADE_IN_SECS: f32 = 0.22;
 /// Length of the accent flash played after Enter before the search bar
 /// collapses (seconds).
 pub(crate) const SEARCH_LAUNCH_FLASH_SECS: f32 = 0.16;
+/// Height of the expanded Search card (the width comes from settings).
+pub(crate) const SEARCH_CARD_H: f32 = 250.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LyricSlotOwned {
@@ -126,7 +128,7 @@ pub enum IslandEvent {
     SaveClockWorldCities(Vec<String>),
     SaveClockDefaultCity(String),
     SetAiExpandedStyle(crate::ai_monitor::AiExpandedStyle),
-    /// Open an external URL (search knowledge card source link).
+    /// Open an external URL (a search bookmark).
     OpenUrl(String),
 }
 
@@ -621,28 +623,12 @@ pub struct IslandWindow {
     /// When Enter launched a search: drives the brief launch flash before the
     /// bar collapses.
     search_launch_at: Option<Instant>,
-
-    // --- Search knowledge card (Wikipedia summary of the last query) ---
-    /// Card for the last plain search query.
-    kb_card: Option<crate::knowledge::KnowledgeCard>,
-    /// True while a fetch is in flight.
-    kb_loading: bool,
-    /// "More" toggled: the card shows the full extract.
-    kb_more: bool,
-    /// Worker thread result slot; outer Some = the fetch finished.
-    kb_slot: std::sync::Arc<std::sync::Mutex<Option<Option<crate::knowledge::KnowledgeCard>>>>,
-    /// Cancels the in-flight fetch.
-    kb_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    /// When the card was first shown: keeps the expanded card up for a while.
-    kb_shown_at: Option<Instant>,
 }
 
 /// Everything the expanded Search card needs to draw itself.
 pub struct SearchCardView {
-    pub card: Option<crate::knowledge::KnowledgeCard>,
-    pub loading: bool,
-    pub more: bool,
     pub history: Vec<String>,
+    pub bookmarks: Vec<crate::search::SearchBookmark>,
 }
 
 pub struct SearchFrame {
@@ -907,12 +893,6 @@ impl IslandWindow {
                 search_hist_idx: None,
                 search_hist_draft: String::new(),
                 search_launch_at: None,
-                kb_card: None,
-                kb_loading: false,
-                kb_more: false,
-                kb_slot: std::sync::Arc::new(std::sync::Mutex::new(None)),
-                kb_cancel: None,
-                kb_shown_at: None,
                 track_blur_pulse: 0.0,
                 last_track_revision: None,
                 motion_enabled: system_animation_enabled(),
@@ -2088,82 +2068,10 @@ impl IslandWindow {
             cfg.record_search_history(&text);
             cfg.save();
         }
-        // A plain query (no site keyword, not a URL) also fetches the
-        // Wikipedia knowledge card shown in the expanded Search page.
-        let (consumed, _) = crate::search::split_prefix(&text, &sites);
-        if consumed == 0 && crate::search::direct_url(&text, &sites).is_none() {
-            let query = text.trim().to_string();
-            if !query.is_empty() {
-                self.start_knowledge_fetch(&query);
-            }
-        }
         // Keep the bar on screen for a brief launch flash; tick closes it.
         self.search_launch_at = Some(Instant::now());
         self.search_hist_idx = None;
         Some(url)
-    }
-
-    /// Start (or reuse) the Wikipedia knowledge card fetch for `query`.
-    fn start_knowledge_fetch(&mut self, query: &str) {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        if let Some(prev) = self.kb_cancel.take() {
-            prev.store(true, Ordering::Relaxed);
-        }
-        if self
-            .kb_card
-            .as_ref()
-            .is_some_and(|c| c.query.eq_ignore_ascii_case(query))
-        {
-            self.kb_loading = false;
-            return;
-        }
-        let cancel = std::sync::Arc::new(AtomicBool::new(false));
-        self.kb_cancel = Some(cancel.clone());
-        self.kb_loading = true;
-        self.kb_card = None;
-        self.kb_more = false;
-        self.kb_shown_at = None;
-        if let Ok(mut slot) = self.kb_slot.lock() {
-            *slot = None;
-        }
-        let slot = self.kb_slot.clone();
-        let q = query.to_string();
-        std::thread::spawn(move || {
-            let res = crate::knowledge::fetch(&q, &cancel);
-            if let Ok(mut slot) = slot.lock() {
-                *slot = Some(res);
-            }
-        });
-        self.dirty = true;
-    }
-
-    /// Show the expanded Search page with the knowledge card (once, when the
-    /// card arrives after a plain search).
-    fn show_search_card(&mut self, cfg: &AppConfig) {
-        if !cfg.search_widget_enabled || cfg.island_position.is_side() {
-            return;
-        }
-        if self.search_active || self.active_toast.is_some() || self.active_banner.is_some() {
-            return;
-        }
-        if !self.expanded {
-            self.expanded_target =
-                crate::widgets::ExpandedTarget::Widget(crate::widgets::WidgetKind::Search);
-            self.set_expanded_with_reason(true, "knowledge_card");
-        }
-        self.kb_shown_at = Some(Instant::now());
-    }
-
-    /// Keep the knowledge card expanded for a few seconds after it appears,
-    /// even when the cursor is somewhere else.
-    fn is_knowledge_card_sticky(&self) -> bool {
-        self.expanded
-            && self.expanded_target
-                == crate::widgets::ExpandedTarget::Widget(crate::widgets::WidgetKind::Search)
-            && self.kb_card.is_some()
-            && self
-                .kb_shown_at
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(12))
     }
 
     fn search_pill_dimensions(&mut self, gpu: &GpuContext, cfg: &AppConfig, mon_w_dip: f32) -> (f32, f32, f32) {
@@ -3097,9 +3005,8 @@ impl IslandWindow {
                 self.dirty = true;
             }
             if self.expanded {
-                let relay_sticky = self.is_file_relay_sticky_expanded(cfg)
-                    || self.hotkey_expanded_sticky
-                    || self.is_knowledge_card_sticky();
+                let relay_sticky =
+                    self.is_file_relay_sticky_expanded(cfg) || self.hotkey_expanded_sticky;
                 match cfg.collapse_trigger {
                     CollapseTrigger::Leave => {
                         if in_keep_alive || relay_sticky {
@@ -3419,15 +3326,8 @@ impl IslandWindow {
                         }
                         IslandEvent::None
                     }
-                    SearchHit::More => {
-                        self.kb_more = !self.kb_more;
-                        self.dirty = true;
-                        IslandEvent::None
-                    }
-                    SearchHit::Source => match &self.kb_card {
-                        Some(card) if !card.page_url.is_empty() => {
-                            IslandEvent::OpenUrl(card.page_url.clone())
-                        }
+                    SearchHit::Bookmark(i) => match cfg.search_bookmarks.get(i) {
+                        Some(b) if !b.url.is_empty() => IslandEvent::OpenUrl(b.url.clone()),
                         _ => IslandEvent::None,
                     },
                     SearchHit::None => IslandEvent::None,
@@ -4587,16 +4487,10 @@ impl IslandWindow {
         } else if self.expanded_target
             == crate::widgets::ExpandedTarget::Widget(crate::widgets::WidgetKind::Search)
         {
-            let h = if self.kb_card.is_some() {
-                if self.kb_more {
-                    400.0
-                } else {
-                    300.0
-                }
-            } else {
-                240.0
-            };
-            (cfg.expanded_width, h, 28.0)
+            let w = cfg
+                .search_card_width
+                .clamp(320.0, (mon_w_dip - 32.0).max(320.0));
+            (w, SEARCH_CARD_H, 28.0)
         } else if self.expanded_target
             == crate::widgets::ExpandedTarget::Widget(crate::widgets::WidgetKind::Calendar)
         {
@@ -4663,30 +4557,15 @@ impl IslandWindow {
                 }
             }
         }
-        // Knowledge card: pick up the worker thread's result and show the
-        // expanded Search page once it arrives.
-        if self.kb_loading {
-            let got = self.kb_slot.lock().ok().and_then(|mut slot| slot.take());
-            if let Some(res) = got {
-                self.kb_loading = false;
-                self.kb_card = res;
-                if self.kb_card.is_some() {
-                    self.show_search_card(cfg);
-                }
-                self.dirty = true;
-            }
-        }
         let search_frame_now = self.search_frame(cfg);
-        // The expanded Search card's data: knowledge card, history, state.
+        // The expanded Search card's data: history + bookmarks.
         let search_card_now = Some(SearchCardView {
-            card: self.kb_card.clone(),
-            loading: self.kb_loading,
-            more: self.kb_more,
             history: if cfg.search_history_enabled {
                 cfg.search_history.clone()
             } else {
                 Vec::new()
             },
+            bookmarks: cfg.search_bookmarks.clone(),
         });
         let (mut target_w, target_h, target_r, target_morph) = if self.search_active && self.active_banner.is_none() && self.active_toast.is_none() {
             let (w, h, r) = self.search_pill_dimensions(gpu, cfg, mon_w_dip);

@@ -13,7 +13,6 @@ mod gfx;
 mod hotkey;
 mod i18n;
 mod island;
-mod knowledge;
 mod logger;
 mod lyrics;
 mod physics;

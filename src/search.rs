@@ -49,6 +49,27 @@ impl SearchSite {
     }
 }
 
+/// A bookmark shown as a square shortcut icon in the expanded Search page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchBookmark {
+    pub name: String,
+    pub url: String,
+}
+
+impl SearchBookmark {
+    pub fn new(name: &str, url: &str) -> Self {
+        Self {
+            name: name.trim().to_string(),
+            url: normalize_url(url),
+        }
+    }
+
+    /// Hostname used for the favicon.
+    pub fn host(&self) -> String {
+        host_of_url(&self.url)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchIconMode {
     /// Left icon always shows the active engine/site favicon.
@@ -81,6 +102,7 @@ pub fn builtin_sites() -> Vec<SearchSite> {
     add("g", "Google", "https://www.google.com/", "https://www.google.com/search?q=%s");
     add("b", "Bing", "https://www.bing.com/", "https://www.bing.com/search?q=%s");
     add("ddg", "DuckDuckGo", "https://duckduckgo.com/", "https://duckduckgo.com/?q=%s");
+    add("ask", "Brave Ask", "https://search.brave.com/", "https://search.brave.com/ask?q=%s");
     add("yt", "YouTube", "https://www.youtube.com/", "https://www.youtube.com/results?search_query=%s");
     add("gh", "GitHub", "https://github.com/", "https://github.com/search?q=%s&type=repositories");
     add("wiki", "Wikipedia", "https://www.wikipedia.org/", "https://en.wikipedia.org/wiki/Special:Search?search=%s");

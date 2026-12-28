@@ -511,6 +511,12 @@ pub struct AppConfig {
     /// Recent searches, most recent first (at most `SEARCH_HISTORY_MAX`).
     #[serde(default)]
     pub search_history: Vec<String>,
+    /// Square shortcut icons shown in the expanded Search page.
+    #[serde(default)]
+    pub search_bookmarks: Vec<crate::search::SearchBookmark>,
+    /// Width of the expanded Search card (DIP).
+    #[serde(default = "default_search_card_width")]
+    pub search_card_width: f32,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -521,6 +527,13 @@ fn default_true() -> bool {
 
 fn default_search_anim_speed() -> f32 {
     1.0
+}
+
+pub const SEARCH_CARD_WIDTH_MIN: f32 = 320.0;
+pub const SEARCH_CARD_WIDTH_MAX: f32 = 900.0;
+
+fn default_search_card_width() -> f32 {
+    520.0
 }
 
 fn default_search_default_engine() -> String {
@@ -691,6 +704,8 @@ impl Default for AppConfig {
             search_icon_mode: default_search_icon_mode(),
             search_history_enabled: true,
             search_history: Vec::new(),
+            search_bookmarks: Vec::new(),
+            search_card_width: default_search_card_width(),
             extra: BTreeMap::new(),
         }
     }
@@ -1048,6 +1063,29 @@ impl AppConfig {
                 });
                 self.search_history.truncate(SEARCH_HISTORY_MAX);
             }
+            // Bookmarks: trim, normalise the URL, drop empties/dupes.
+            {
+                let mut seen: Vec<String> = Vec::new();
+                self.search_bookmarks.retain_mut(|b| {
+                    b.name = b.name.trim().chars().take(48).collect();
+                    b.url = crate::search::normalize_url(&b.url);
+                    if b.url.is_empty() || seen.iter().any(|u| u.eq_ignore_ascii_case(&b.url)) {
+                        return false;
+                    }
+                    if b.name.is_empty() {
+                        b.name = crate::search::host_of_url(&b.url);
+                    }
+                    seen.push(b.url.clone());
+                    true
+                });
+                self.search_bookmarks.truncate(24);
+            }
+            if !self.search_card_width.is_finite() {
+                self.search_card_width = default_search_card_width();
+            }
+            self.search_card_width = self
+                .search_card_width
+                .clamp(SEARCH_CARD_WIDTH_MIN, SEARCH_CARD_WIDTH_MAX);
             if !self.search_anim_speed.is_finite() {
                 self.search_anim_speed = default_search_anim_speed();
             }
@@ -1210,6 +1248,41 @@ pub fn toggle_game_process_in_list(list: &mut String, exe_name: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_bookmarks_are_normalised_and_deduped() {
+        let mut cfg = AppConfig::default();
+        cfg.search_bookmarks = vec![
+            crate::search::SearchBookmark {
+                name: "  ".into(),
+                url: "example.com".into(),
+            },
+            crate::search::SearchBookmark {
+                name: "Dup".into(),
+                url: "https://example.com".into(),
+            },
+            crate::search::SearchBookmark {
+                name: "GitHub".into(),
+                url: "github.com".into(),
+            },
+            crate::search::SearchBookmark {
+                name: "Empty".into(),
+                url: "  ".into(),
+            },
+        ];
+        cfg.sanitize();
+        assert_eq!(cfg.search_bookmarks.len(), 2);
+        assert_eq!(cfg.search_bookmarks[0].name, "example.com");
+        assert_eq!(cfg.search_bookmarks[0].url, "https://example.com");
+        assert_eq!(cfg.search_bookmarks[1].url, "https://github.com");
+        assert_eq!(cfg.search_card_width, 520.0);
+        cfg.search_card_width = 5000.0;
+        cfg.sanitize();
+        assert_eq!(cfg.search_card_width, SEARCH_CARD_WIDTH_MAX);
+        cfg.search_card_width = f32::NAN;
+        cfg.sanitize();
+        assert_eq!(cfg.search_card_width, 520.0);
+    }
 
     #[test]
     fn search_history_records_dedupes_and_caps() {

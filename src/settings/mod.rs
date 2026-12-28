@@ -1155,6 +1155,7 @@ pub enum ResetField {
     SearchOpenHint,
     SearchAnimSpeed,
     SearchHistoryEnabled,
+    SearchCardWidth,
 }
 
 impl ResetField {
@@ -1382,6 +1383,7 @@ impl ResetField {
             Self::SearchOpenHint => cfg.search_open_hint != def.search_open_hint,
             Self::SearchAnimSpeed => (cfg.search_anim_speed - def.search_anim_speed).abs() > 0.01,
             Self::SearchHistoryEnabled => cfg.search_history_enabled != def.search_history_enabled,
+            Self::SearchCardWidth => (cfg.search_card_width - def.search_card_width).abs() > 0.5,
         }
     }
 
@@ -1620,6 +1622,7 @@ impl ResetField {
             Self::SearchOpenHint => cfg.search_open_hint = def.search_open_hint,
             Self::SearchAnimSpeed => cfg.search_anim_speed = def.search_anim_speed,
             Self::SearchHistoryEnabled => cfg.search_history_enabled = def.search_history_enabled,
+            Self::SearchCardWidth => cfg.search_card_width = def.search_card_width,
         }
         true
     }
@@ -1642,6 +1645,8 @@ pub enum WeatherInputField {
     SearchName,
     SearchHome,
     SearchFormat,
+    BookmarkName,
+    BookmarkUrl,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1725,6 +1730,7 @@ pub enum ControlId {
     ToggleSearchStripIcon,
     ToggleSearchOpenHint,
     SliderSearchAnimSpeed,
+    SliderSearchCardWidth,
     SearchSiteDelete(usize),
     SearchSiteEdit(usize),
     SearchSiteDefault(usize),
@@ -1733,6 +1739,11 @@ pub enum ControlId {
     BtnSearchSiteCancel,
     ToggleSearchHistory,
     BtnSearchHistoryClear,
+    BookmarkDelete(usize),
+    BookmarkEdit(usize),
+    BtnBookmarkAdd,
+    BtnBookmarkSave,
+    BtnBookmarkCancel,
     BtnCalendarToggleComposer,
     BtnCalendarCancelComposer,
     BtnCalendarFilter(u8),
@@ -2004,6 +2015,11 @@ pub struct SettingsWindow {
     search_name_buf: String,
     search_home_buf: String,
     search_fmt_buf: String,
+    // Bookmark editor
+    bookmark_edit_open: bool,
+    bookmark_edit_idx: Option<usize>,
+    bookmark_name_buf: String,
+    bookmark_url_buf: String,
     clock_city_region: crate::clock::WorldRegion,
     clock_city_scroll: usize,
     clock_city_max_scroll: usize,
@@ -2205,6 +2221,10 @@ impl SettingsWindow {
                 search_name_buf: String::new(),
                 search_home_buf: String::new(),
                 search_fmt_buf: String::new(),
+                bookmark_edit_open: false,
+                bookmark_edit_idx: None,
+                bookmark_name_buf: String::new(),
+                bookmark_url_buf: String::new(),
                 clock_city_region: crate::clock::WorldRegion::All,
                 clock_city_scroll: 0,
                 clock_city_max_scroll: 0,
@@ -2995,6 +3015,7 @@ impl SettingsWindow {
             | ControlId::SliderStiffness
             | ControlId::SliderBounce
             | ControlId::SliderSearchAnimSpeed
+            | ControlId::SliderSearchCardWidth
             | ControlId::SliderClockAlarmVolume => {
                 self.dragging_slider = Some(hit);
                 unsafe {
@@ -3466,6 +3487,47 @@ impl SettingsWindow {
                 cfg.save();
                 logger::info("SETTINGS", "Search history cleared");
                 SettingsAction::ConfigChanged
+            }
+            ControlId::BtnBookmarkAdd => {
+                self.bookmark_edit_open = true;
+                self.bookmark_edit_idx = None;
+                self.bookmark_name_buf.clear();
+                self.bookmark_url_buf.clear();
+                self.focused_input = Some(WeatherInputField::BookmarkName);
+                self.input_caret = 0;
+                self.input_anchor = 0;
+                SettingsAction::None
+            }
+            ControlId::BtnBookmarkSave => {
+                if self.save_bookmark_editor(cfg) {
+                    cfg.save();
+                }
+                SettingsAction::ConfigChanged
+            }
+            ControlId::BtnBookmarkCancel => {
+                self.bookmark_edit_open = false;
+                self.bookmark_edit_idx = None;
+                self.focused_input = None;
+                SettingsAction::None
+            }
+            ControlId::BookmarkDelete(i) => {
+                if cfg.search_bookmarks.get(i).is_some() {
+                    cfg.search_bookmarks.remove(i);
+                    cfg.save();
+                }
+                SettingsAction::ConfigChanged
+            }
+            ControlId::BookmarkEdit(i) => {
+                if let Some(b) = cfg.search_bookmarks.get(i).cloned() {
+                    self.bookmark_edit_open = true;
+                    self.bookmark_edit_idx = Some(i);
+                    self.bookmark_name_buf = b.name.clone();
+                    self.bookmark_url_buf = b.url.clone();
+                    self.focused_input = Some(WeatherInputField::BookmarkName);
+                    self.input_caret = 0;
+                    self.input_anchor = 0;
+                }
+                SettingsAction::None
             }
             ControlId::BtnSearchSiteAdd => {
                 self.search_edit_open = true;
@@ -7214,6 +7276,12 @@ impl SettingsWindow {
                     (true, saved)
                 } else if matches!(
                     field,
+                    WeatherInputField::BookmarkName | WeatherInputField::BookmarkUrl
+                ) {
+                    let saved = self.save_bookmark_editor(cfg);
+                    (true, saved)
+                } else if matches!(
+                    field,
                     WeatherInputField::CalendarTitle
                         | WeatherInputField::CalendarDate
                         | WeatherInputField::CalendarTime
@@ -7411,6 +7479,8 @@ impl SettingsWindow {
             WeatherInputField::SearchName => self.search_name_buf.clone(),
             WeatherInputField::SearchHome => self.search_home_buf.clone(),
             WeatherInputField::SearchFormat => self.search_fmt_buf.clone(),
+            WeatherInputField::BookmarkName => self.bookmark_name_buf.clone(),
+            WeatherInputField::BookmarkUrl => self.bookmark_url_buf.clone(),
         }
     }
 
@@ -7430,6 +7500,8 @@ impl SettingsWindow {
             WeatherInputField::SearchName => (48, false),
             WeatherInputField::SearchHome => (512, false),
             WeatherInputField::SearchFormat => (512, false),
+            WeatherInputField::BookmarkName => (48, false),
+            WeatherInputField::BookmarkUrl => (512, false),
         }
     }
 
@@ -7467,6 +7539,46 @@ impl SettingsWindow {
         if changed {
             self.search_edit_open = false;
             self.search_edit_idx = None;
+            self.focused_input = None;
+        }
+        changed
+    }
+
+    /// Validate + persist the bookmark editor buffers into cfg.
+    fn save_bookmark_editor(&mut self, cfg: &mut AppConfig) -> bool {
+        let name = self.bookmark_name_buf.trim().to_string();
+        let url = crate::search::normalize_url(&self.bookmark_url_buf);
+        if url.is_empty() {
+            return false;
+        }
+        let bm = crate::search::SearchBookmark {
+            name: if name.is_empty() {
+                crate::search::host_of_url(&url)
+            } else {
+                name
+            },
+            url,
+        };
+        let changed = match self.bookmark_edit_idx {
+            Some(i) if cfg.search_bookmarks.get(i).is_some() => {
+                cfg.search_bookmarks[i] = bm;
+                true
+            }
+            _ => {
+                if cfg
+                    .search_bookmarks
+                    .iter()
+                    .any(|b| b.url.eq_ignore_ascii_case(&bm.url))
+                {
+                    return false;
+                }
+                cfg.search_bookmarks.push(bm);
+                true
+            }
+        };
+        if changed {
+            self.bookmark_edit_open = false;
+            self.bookmark_edit_idx = None;
             self.focused_input = None;
         }
         changed
@@ -7517,6 +7629,8 @@ impl SettingsWindow {
             WeatherInputField::SearchName => f(&mut self.search_name_buf, &mut caret, &mut anchor),
             WeatherInputField::SearchHome => f(&mut self.search_home_buf, &mut caret, &mut anchor),
             WeatherInputField::SearchFormat => f(&mut self.search_fmt_buf, &mut caret, &mut anchor),
+            WeatherInputField::BookmarkName => f(&mut self.bookmark_name_buf, &mut caret, &mut anchor),
+            WeatherInputField::BookmarkUrl => f(&mut self.bookmark_url_buf, &mut caret, &mut anchor),
         };
         self.input_caret = caret;
         self.input_anchor = anchor;
@@ -9113,7 +9227,7 @@ impl SettingsWindow {
         }
         let chips_lines = chip_layout.last().map(|&(_, _, yy)| yy).unwrap_or(0.0);
         let engine_block_h = row_h + chips_lines + chip_line_step + 2.0;
-        let group_h = row_h * 5.0 + engine_block_h;
+        let group_h = row_h * 6.0 + engine_block_h;
         let group_card = Rect { x: cx, y, w: cw, h: group_h };
         draw_card(&self.dc, group_card, theme);
 
@@ -9257,8 +9371,43 @@ impl SettingsWindow {
         );
         self.push_reset_btn(r1d, ResetField::SearchAnimSpeed, cfg, theme);
 
+        // Expanded Search card width slider.
+        let r1e = Rect { x: cx, y: y + row_h * 5.0, w: cw, h: row_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            r1e,
+            IconKind::PanelWidth,
+            "搜索卡片宽度",
+            "展开后的搜索卡片有多宽（宽卡片可以横着放更多站点）",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            232.0,
+        );
+        let s_card_w = Rect {
+            x: r1e.x + r1e.w - 226.0,
+            y: r1e.y + (row_h - 24.0) * 0.5,
+            w: 128.0,
+            h: 24.0,
+        };
+        self.zones.push(HitZone { id: ControlId::SliderSearchCardWidth, rect: s_card_w });
+        draw_slider(
+            &self.dc,
+            s_card_w,
+            ((cfg.search_card_width - crate::config::SEARCH_CARD_WIDTH_MIN)
+                / (crate::config::SEARCH_CARD_WIDTH_MAX - crate::config::SEARCH_CARD_WIDTH_MIN))
+                .clamp(0.0, 1.0),
+            &format!("{} px", cfg.search_card_width.round() as u32),
+            self.hovered == Some(ControlId::SliderSearchCardWidth),
+            self.dragging_slider == Some(ControlId::SliderSearchCardWidth),
+            theme,
+            &self.fmt_badge,
+        );
+        self.push_reset_btn(r1e, ResetField::SearchCardWidth, cfg, theme);
+
         // Default engine: header row + wrapped chips block below it.
-        let r2 = Rect { x: cx, y: y + row_h * 5.0, w: cw, h: engine_block_h };
+        let r2 = Rect { x: cx, y: y + row_h * 6.0, w: cw, h: engine_block_h };
         draw_setting_row_header(
             &self.dc,
             &mut self.svg,
@@ -9467,6 +9616,186 @@ impl SettingsWindow {
         }
 
         y = sites_top + card_h + 12.0;
+
+        // --- Bookmarks card: square shortcut icons in the expanded Search page ---
+        let bm_top = y;
+        let bm_editor_h = if self.bookmark_edit_open { 2.0 * 40.0 + 44.0 } else { 0.0 };
+        let bm_list_h = (cfg.search_bookmarks.len() as f32 * 40.0).max(40.0);
+        let bm_header_h = 44.0;
+        let bm_card_h = bm_header_h + bm_list_h + bm_editor_h + 10.0;
+        let bm_card = Rect { x: cx, y: bm_top, w: cw, h: bm_card_h };
+        draw_card(&self.dc, bm_card, theme);
+        let bm_hdr = Rect { x: cx, y: bm_top, w: cw, h: bm_header_h };
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            bm_hdr,
+            IconKind::Globe,
+            "书签",
+            "展开的搜索页面里的方形快捷图标：填名称和链接，点一下直接打开",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            120.0,
+        );
+        let bm_add = Rect {
+            x: bm_hdr.x + bm_hdr.w - 38.0 - 104.0,
+            y: bm_hdr.y + (bm_header_h - 28.0) * 0.5,
+            w: 104.0,
+            h: 28.0,
+        };
+        self.zones.push(HitZone { id: ControlId::BtnBookmarkAdd, rect: bm_add });
+        draw_action_button(
+            &self.dc,
+            &mut self.svg,
+            bm_add,
+            IconKind::Search,
+            "添加书签",
+            false,
+            self.hovered == Some(ControlId::BtnBookmarkAdd),
+            theme,
+            &self.fmt_btn,
+        );
+
+        let mut bm_row_y = bm_top + bm_header_h;
+        if cfg.search_bookmarks.is_empty() {
+            let empty_r = Rect { x: cx + 14.0, y: bm_row_y, w: cw - 28.0, h: 40.0 };
+            draw_text_s(
+                &self.dc,
+                "暂无书签",
+                &self.fmt_row_sub,
+                empty_r,
+                theme.text_muted,
+            );
+            bm_row_y += 40.0;
+        }
+        for (i, bm) in cfg.search_bookmarks.iter().enumerate() {
+            let rr = Rect { x: cx, y: bm_row_y, w: cw, h: 40.0 };
+            draw_text_s(
+                &self.dc,
+                &bm.name,
+                &self.fmt_row_title,
+                Rect {
+                    x: rr.x + 14.0,
+                    y: rr.y + 4.0,
+                    w: (rr.w - 28.0 - 88.0).max(60.0),
+                    h: 18.0,
+                },
+                theme.text_primary,
+            );
+            draw_text_s(
+                &self.dc,
+                &bm.url,
+                &self.fmt_row_sub,
+                Rect {
+                    x: rr.x + 14.0,
+                    y: rr.y + 22.0,
+                    w: (rr.w - 28.0 - 88.0).max(60.0),
+                    h: 16.0,
+                },
+                theme.text_muted,
+            );
+            let edit_r = Rect {
+                x: rr.x + rr.w - 38.0 - 68.0,
+                y: rr.y + 6.0,
+                w: 30.0,
+                h: 28.0,
+            };
+            self.zones.push(HitZone { id: ControlId::BookmarkEdit(i), rect: edit_r });
+            draw_action_button(
+                &self.dc,
+                &mut self.svg,
+                edit_r,
+                IconKind::Settings,
+                "",
+                false,
+                self.hovered == Some(ControlId::BookmarkEdit(i)),
+                theme,
+                &self.fmt_btn,
+            );
+            let del_r = Rect {
+                x: edit_r.x + 34.0,
+                y: rr.y + 6.0,
+                w: 30.0,
+                h: 28.0,
+            };
+            self.zones.push(HitZone { id: ControlId::BookmarkDelete(i), rect: del_r });
+            draw_danger_button(
+                &self.dc,
+                &mut self.svg,
+                del_r,
+                IconKind::Close,
+                "",
+                self.hovered == Some(ControlId::BookmarkDelete(i)),
+                theme,
+                &self.fmt_btn,
+            );
+            bm_row_y += 40.0;
+        }
+
+        // Bookmark editor.
+        if self.bookmark_edit_open {
+            let ed_top = bm_row_y + 6.0;
+            let name_val = self.bookmark_name_buf.clone();
+            let url_val = self.bookmark_url_buf.clone();
+            let fields: [(WeatherInputField, &str, &str, f32); 2] = [
+                (WeatherInputField::BookmarkName, "名称（如 GitHub）", &name_val, 220.0),
+                (
+                    WeatherInputField::BookmarkUrl,
+                    "链接（如 https://github.com）",
+                    &url_val,
+                    330.0,
+                ),
+            ];
+            for (fi, (field, placeholder, val, wdt)) in fields.iter().enumerate() {
+                let fr = Rect {
+                    x: cx + 14.0,
+                    y: ed_top + fi as f32 * 40.0,
+                    w: *wdt,
+                    h: 30.0,
+                };
+                self.draw_editable_input_box(
+                    fr,
+                    *field,
+                    val,
+                    placeholder,
+                    false,
+                    0.0,
+                    theme,
+                    theme.pill_bg,
+                );
+            }
+            let btn_y = ed_top + 2.0 * 40.0;
+            let save_btn = Rect { x: cx + 14.0, y: btn_y, w: 104.0, h: 28.0 };
+            self.zones.push(HitZone { id: ControlId::BtnBookmarkSave, rect: save_btn });
+            draw_action_button(
+                &self.dc,
+                &mut self.svg,
+                save_btn,
+                IconKind::Check,
+                "保存",
+                true,
+                self.hovered == Some(ControlId::BtnBookmarkSave),
+                theme,
+                &self.fmt_btn,
+            );
+            let cancel_btn = Rect { x: save_btn.x + save_btn.w + 10.0, y: btn_y, w: 84.0, h: 28.0 };
+            self.zones.push(HitZone { id: ControlId::BtnBookmarkCancel, rect: cancel_btn });
+            draw_action_button(
+                &self.dc,
+                &mut self.svg,
+                cancel_btn,
+                IconKind::Close,
+                "取消",
+                false,
+                self.hovered == Some(ControlId::BtnBookmarkCancel),
+                theme,
+                &self.fmt_btn,
+            );
+            bm_row_y = btn_y + 34.0;
+        }
+
+        y = bm_top + bm_card_h + 12.0;
 
         // --- Search history card ---
         let hist_card = Rect { x: cx, y, w: cw, h: row_h * 2.0 };
@@ -10433,6 +10762,14 @@ fn apply_slider_ratio(id: ControlId, ratio: f32, cfg: &mut AppConfig) -> bool {
             let v = 0.4 + r * 1.6;
             if (cfg.search_anim_speed - v).abs() > 0.01 {
                 cfg.search_anim_speed = v;
+                return true;
+            }
+        }
+        ControlId::SliderSearchCardWidth => {
+            let span = crate::config::SEARCH_CARD_WIDTH_MAX - crate::config::SEARCH_CARD_WIDTH_MIN;
+            let v = (crate::config::SEARCH_CARD_WIDTH_MIN + r * span).round();
+            if (cfg.search_card_width - v).abs() > 0.1 {
+                cfg.search_card_width = v;
                 return true;
             }
         }

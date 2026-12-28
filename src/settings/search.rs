@@ -565,6 +565,16 @@ pub(super) const ITEMS: &[(SettingsTab, &str, &str)] = &[
         "清空搜索历史",
         "清除已记录的搜索历史",
     ),
+    (
+        SettingsTab::WidgetSearch,
+        "书签",
+        "展开的搜索页面里的方形快捷图标：填名称和链接，点一下直接打开",
+    ),
+    (
+        SettingsTab::WidgetSearch,
+        "搜索卡片宽度",
+        "展开后的搜索卡片有多宽（宽卡片可以横着放更多站点）",
+    ),
     (SettingsTab::WidgetSearch, "组件排序", "灵动岛组件显示顺序"),
 ];
 

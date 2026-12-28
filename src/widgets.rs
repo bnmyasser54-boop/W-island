@@ -193,10 +193,8 @@ pub enum SearchHit {
     Site(usize),
     /// One row of the recent-search list (index into `search_history`).
     History(usize),
-    /// "More" / "Less": show the full extract.
-    More,
-    /// The source line: open the article.
-    Source,
+    /// One bookmark shortcut (index into `search_bookmarks`).
+    Bookmark(usize),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2629,8 +2627,12 @@ pub struct WidgetRenderer {
     round_stroke: Option<ID2D1StrokeStyle>,
     clip_thumbs: std::cell::RefCell<std::collections::HashMap<u64, ID2D1Bitmap1>>,
     file_relay_icons: std::cell::RefCell<std::collections::HashMap<String, Option<ID2D1Bitmap1>>>,
-    /// Decoded Wikipedia thumbnail of the search knowledge card: (key, bitmap).
-    kb_image: std::cell::RefCell<Option<(String, ID2D1Bitmap1)>>,
+    /// Bookmark shortcut icons: host -> decoded favicon.
+    bookmark_icons: std::cell::RefCell<std::collections::HashMap<String, Option<ID2D1Bitmap1>>>,
+    /// Hosts whose favicon fetch is already running.
+    bookmark_inflight: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Shared favicon byte store filled by the fetch threads.
+    bookmark_favicons: crate::search::FaviconStore,
     /// 天氣特效平滑過渡與物理地表狀態機（積水／積雪／融化／蒸散／風勢慣性）。
     weather_vfx_tr: std::cell::Cell<crate::weather_vfx::WeatherTransition>,
     /// 电量展开卡片滚动与跑马灯状态缓存（单次借用、单行内释放避免重入）。
@@ -2904,7 +2906,9 @@ impl WidgetRenderer {
             round_stroke,
             clip_thumbs: std::cell::RefCell::new(std::collections::HashMap::new()),
             file_relay_icons: std::cell::RefCell::new(std::collections::HashMap::new()),
-            kb_image: std::cell::RefCell::new(None),
+            bookmark_icons: std::cell::RefCell::new(std::collections::HashMap::new()),
+            bookmark_inflight: std::cell::RefCell::new(std::collections::HashSet::new()),
+            bookmark_favicons: crate::search::new_favicon_store(),
             weather_vfx_tr: std::cell::Cell::new(crate::weather_vfx::WeatherTransition::new()),
             battery_card: std::cell::RefCell::new(BatteryCardState::default()),
             weather_sky_brush: std::cell::RefCell::new(None),
@@ -3330,7 +3334,7 @@ impl WidgetRenderer {
         self.weather_svg.borrow_mut().clear();
         *self.weather_sky_brush.borrow_mut() = None;
         self.clip_thumbs.borrow_mut().clear();
-        *self.kb_image.borrow_mut() = None;
+        self.bookmark_icons.borrow_mut().clear();
         let bc = self.battery_card.get_mut();
         bc.slots = Default::default();
         bc.tick = 0;
@@ -3692,7 +3696,7 @@ impl WidgetRenderer {
             [0.01, 0.52, 0.78]
         };
         let acc_col = rgba(accent_rgb[0], accent_rgb[1], accent_rgb[2], 0.96 * alpha);
-        let pad_x = 14.0;
+        let pad_x = 16.0;
         let inner_w = (pill.w - pad_x * 2.0).max(160.0);
         let x0 = pill.x + pad_x;
         let bottom = pill.y + pill.h - 10.0;
@@ -3706,170 +3710,132 @@ impl WidgetRenderer {
                 rgba(0.0, 0.0, 0.0, 0.06 * alpha)
             }
         };
-        let row_bg = |rect: Rect, on: bool| {
+        let chip_fill = |on: bool| -> D2D1_COLOR_F {
             if on {
-                unsafe {
-                    brush.SetColor(&hover_fill(true));
-                    dc.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: rect.d2d(),
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        },
-                        brush,
-                    );
-                }
+                hover_fill(true)
+            } else if is_dark {
+                rgba(1.0, 1.0, 1.0, 0.055 * alpha)
+            } else {
+                rgba(0.0, 0.0, 0.0, 0.04 * alpha)
+            }
+        };
+        let fill_round = |rect: Rect, radius: f32, color: D2D1_COLOR_F| {
+            unsafe {
+                brush.SetColor(&color);
+                dc.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: rect.d2d(),
+                        radiusX: radius,
+                        radiusY: radius,
+                    },
+                    brush,
+                );
             }
         };
 
-        // --- Knowledge card: image + title + description + source + extract ---
-        if let Some(view) = card {
-            if let Some(kb) = view.card.as_ref() {
-                let img = 54.0;
-                let img_r = Rect { x: x0, y, w: img, h: img };
-                match self.kb_bitmap(dc, kb) {
-                    Some(bmp) => self.draw_bitmap_rounded(dc, &bmp, img_r, 10.0, alpha),
-                    None => unsafe {
-                        brush.SetColor(&rgba(
-                            accent_rgb[0],
-                            accent_rgb[1],
-                            accent_rgb[2],
-                            0.16 * alpha,
-                        ));
-                        dc.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: img_r.d2d(),
-                                radiusX: 10.0,
-                                radiusY: 10.0,
-                            },
-                            brush,
+        // Header: title + hint on one line.
+        self.draw_direct_text(
+            dc,
+            "搜索",
+            &self.fmt_exp_hdr_bold,
+            Rect { x: x0, y, w: 90.0, h: 18.0 },
+            brush,
+            text_pri,
+        );
+        let title_w = self.measure_text_width("搜索", &self.fmt_exp_hdr_bold, 120.0);
+        if inner_w > title_w + 60.0 {
+            self.draw_direct_text(
+                dc,
+                "输入关键词加空格快速搜索，如 yt + 空格",
+                &self.fmt_exp_tiny_left,
+                Rect {
+                    x: x0 + title_w + 12.0,
+                    y: y + 2.0,
+                    w: inner_w - title_w - 12.0,
+                    h: 16.0,
+                },
+                brush,
+                text_sec,
+            );
+        }
+        y += 24.0;
+
+        // --- Bookmarks: square shortcut icons ---
+        let bookmarks = card.map(|c| c.bookmarks.as_slice()).unwrap_or(&[]);
+        if !bookmarks.is_empty() {
+            self.draw_direct_text(
+                dc,
+                "书签",
+                &self.fmt_exp_tiny_left,
+                Rect { x: x0, y, w: inner_w, h: 14.0 },
+                brush,
+                text_sec,
+            );
+            y += 16.0;
+            let item_w = 62.0;
+            let item_h = 60.0;
+            let gap = 6.0;
+            let icon = 40.0;
+            let mut bx = x0;
+            for (i, bm) in bookmarks.iter().enumerate() {
+                if bx > x0 && bx + item_w > x0 + inner_w + 0.5 {
+                    bx = x0;
+                    y += item_h;
+                }
+                if y + item_h > bottom {
+                    break;
+                }
+                let item = Rect { x: bx, y, w: item_w, h: item_h };
+                if hover == SearchHit::Bookmark(i) {
+                    fill_round(item, 10.0, hover_fill(true));
+                }
+                let icon_r = Rect {
+                    x: bx + (item_w - icon) * 0.5,
+                    y: y + 3.0,
+                    w: icon,
+                    h: icon,
+                };
+                let host = bm.host();
+                match self.bookmark_bitmap(dc, &host) {
+                    Some(bmp) => self.draw_bitmap_rounded(dc, &bmp, icon_r, 10.0, alpha),
+                    None => {
+                        fill_round(
+                            icon_r,
+                            10.0,
+                            rgba(accent_rgb[0], accent_rgb[1], accent_rgb[2], 0.16 * alpha),
                         );
-                    },
-                }
-                let tx = x0 + img + 10.0;
-                let tw = (x0 + inner_w - tx).max(80.0);
-                self.draw_raw_text(
-                    dc,
-                    &kb.title,
-                    &self.fmt_exp_hdr_bold,
-                    Rect { x: tx, y: y - 2.0, w: tw, h: 18.0 },
-                    brush,
-                    text_pri,
-                );
-                if !kb.description.is_empty() {
-                    self.draw_raw_text(
-                        dc,
-                        &kb.description,
-                        &self.fmt_exp_sub,
-                        Rect { x: tx, y: y + 16.0, w: tw, h: 15.0 },
-                        brush,
-                        text_sec,
-                    );
-                }
-                // Source link: opens the article.
-                let src_r = Rect { x: tx, y: y + 34.0, w: tw, h: 16.0 };
-                self.draw_raw_text(
-                    dc,
-                    "Wikipedia ↗",
-                    &self.fmt_exp_tiny_left,
-                    src_r,
-                    brush,
-                    if hover == SearchHit::Source { text_pri } else { acc_col },
-                );
-                layout.push(SearchHit::Source, src_r);
-                y += img + 8.0;
-
-                // Extract paragraph: 2 lines, or the full text with "More".
-                let extract_h = if view.more { 132.0 } else { 30.0 };
-                self.draw_wrapped_paragraph(
-                    dc,
-                    brush,
-                    &kb.extract,
-                    Rect { x: x0, y, w: inner_w, h: extract_h },
-                    text_pri,
-                );
-                y += extract_h + 2.0;
-
-                // "More" / "Less" button.
-                let btn_w = 56.0;
-                let btn_h = 20.0;
-                let btn = Rect { x: x0 + inner_w - btn_w, y, w: btn_w, h: btn_h };
-                let label = if view.more { "收起" } else { "更多" };
-                unsafe {
-                    brush.SetColor(&rgba(
-                        accent_rgb[0],
-                        accent_rgb[1],
-                        accent_rgb[2],
-                        if hover == SearchHit::More { 0.26 } else { 0.16 } * alpha,
-                    ));
-                    dc.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: btn.d2d(),
-                            radiusX: btn_h * 0.5,
-                            radiusY: btn_h * 0.5,
-                        },
-                        brush,
-                    );
-                }
-                self.draw_direct_text(dc, label, &self.fmt_exp_btn, btn, brush, acc_col);
-                layout.push(SearchHit::More, btn);
-                y += btn_h + 8.0;
-
-                // Divider.
-                unsafe {
-                    brush.SetColor(&rgba(0.5, 0.5, 0.5, 0.12 * alpha));
-                    dc.FillRectangle(&Rect { x: x0, y, w: inner_w, h: 1.0 }.d2d(), brush);
-                }
-                y += 8.0;
-            } else if view.loading {
-                self.draw_direct_text(
-                    dc,
-                    "正在获取百科摘要…",
-                    &self.fmt_single_lead,
-                    Rect { x: x0, y, w: inner_w, h: SINGLE_LINE_H },
-                    brush,
-                    text_sec,
-                );
-                y += 22.0;
-            }
-
-            // --- Recent searches: click to put the query back in the bar ---
-            if !view.history.is_empty() && y + 18.0 < bottom {
-                self.draw_direct_text(
-                    dc,
-                    "最近搜索",
-                    &self.fmt_exp_tiny_left,
-                    Rect { x: x0, y, w: inner_w, h: 14.0 },
-                    brush,
-                    text_sec,
-                );
-                y += 16.0;
-                let row_h = 22.0;
-                for (i, q) in view.history.iter().enumerate().take(3) {
-                    if y + row_h > bottom {
-                        break;
+                        let letter: String = bm
+                            .name
+                            .chars()
+                            .find(|c| !c.is_whitespace())
+                            .map(|c| c.to_string())
+                            .unwrap_or_default();
+                        self.draw_raw_text(dc, &letter, &self.fmt_exp_btn, icon_r, brush, acc_col);
                     }
-                    let row = Rect { x: x0 - 4.0, y, w: inner_w + 8.0, h: row_h };
-                    row_bg(row, hover == SearchHit::History(i));
-                    self.draw_raw_text(
-                        dc,
-                        q,
-                        &self.fmt_single_lead,
-                        Rect { x: x0 + 4.0, y: y + 2.0, w: inner_w - 8.0, h: row_h - 4.0 },
-                        brush,
-                        text_pri,
-                    );
-                    layout.push(SearchHit::History(i), row);
-                    y += row_h;
                 }
-                y += 4.0;
+                self.draw_raw_text(
+                    dc,
+                    &bm.name,
+                    &self.fmt_exp_tiny_center,
+                    Rect {
+                        x: bx,
+                        y: y + 3.0 + icon + 2.0,
+                        w: item_w,
+                        h: 14.0,
+                    },
+                    brush,
+                    text_pri,
+                );
+                layout.push(SearchHit::Bookmark(i), item);
+                bx += item_w + gap;
             }
+            y += item_h + 4.0;
         }
 
-        // --- Site list: click a keyword to put it in the search bar ---
+        // --- Sites: keyword + name chips, wrapped by width ---
         let sites = cfg.all_search_sites();
-        let row_h = 22.0;
-        if y + 16.0 < bottom {
+        let chip_h = 22.0;
+        if !sites.is_empty() && y + 16.0 < bottom {
             self.draw_direct_text(
                 dc,
                 "站点",
@@ -3880,97 +3846,161 @@ impl WidgetRenderer {
             );
             y += 16.0;
         }
+        let mut cx = x0;
         for (i, site) in sites.iter().enumerate() {
-            if y + row_h > bottom {
+            let kw_w = self
+                .measure_text_width(&site.keyword, &self.fmt_single_lead, 70.0)
+                .ceil()
+                .clamp(14.0, 70.0);
+            let name_w = self
+                .measure_text_width(&site.name, &self.fmt_single_lead, 160.0)
+                .ceil()
+                .clamp(14.0, 160.0);
+            let chip_w = kw_w + 4.0 + name_w + 16.0;
+            if cx > x0 && cx + chip_w > x0 + inner_w + 0.5 {
+                cx = x0;
+                y += chip_h + 6.0;
+            }
+            if y + chip_h > bottom {
                 break;
             }
-            let row = Rect { x: x0 - 4.0, y, w: inner_w + 8.0, h: row_h };
-            row_bg(row, hover == SearchHit::Site(i));
-            let kw = format!("{} ", site.keyword);
-            let kw_w = self
-                .measure_text_width(&kw, &self.fmt_single_lead, 80.0)
-                .ceil()
-                .clamp(28.0, 72.0);
             let chip = Rect {
-                x: x0,
-                y: y + 2.0,
-                w: kw_w,
-                h: row_h - 4.0,
+                x: cx,
+                y,
+                w: chip_w,
+                h: chip_h,
             };
-            let chip_col = if site.builtin {
-                rgba(accent_rgb[0], accent_rgb[1], accent_rgb[2], 0.18 * alpha)
-            } else {
-                rgba(0.55, 0.55, 0.58, 0.16 * alpha)
-            };
-            unsafe {
-                brush.SetColor(&chip_col);
-                dc.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: chip.d2d(),
-                        radiusX: 6.0,
-                        radiusY: 6.0,
-                    },
-                    brush,
-                );
-            }
+            fill_round(chip, 7.0, chip_fill(hover == SearchHit::Site(i)));
             self.draw_direct_text(
                 dc,
-                &kw,
+                &site.keyword,
                 &self.fmt_single_lead,
-                Rect { x: chip.x, y: y + 2.0, w: kw_w, h: row_h - 4.0 },
+                Rect {
+                    x: cx + 8.0,
+                    y: y + 2.0,
+                    w: kw_w,
+                    h: chip_h - 4.0,
+                },
                 brush,
                 acc_col,
             );
-            let name_x = chip.x + kw_w + 10.0;
             self.draw_direct_text(
                 dc,
                 &site.name,
                 &self.fmt_single_lead,
                 Rect {
-                    x: name_x,
-                    y,
-                    w: (x0 + inner_w - name_x - 56.0).max(40.0),
-                    h: row_h,
+                    x: cx + 8.0 + kw_w + 4.0,
+                    y: y + 2.0,
+                    w: name_w,
+                    h: chip_h - 4.0,
                 },
                 brush,
                 text_pri,
             );
-            let badge = if site.has_search() { "可搜索" } else { "直达" };
+            layout.push(SearchHit::Site(i), chip);
+            cx += chip_w + 6.0;
+        }
+        if !sites.is_empty() && cx > x0 {
+            y += chip_h + 6.0;
+        }
+
+        // --- Recent searches: wrapped chips ---
+        let history = card.map(|c| c.history.as_slice()).unwrap_or(&[]);
+        if !history.is_empty() && y + 16.0 < bottom {
             self.draw_direct_text(
                 dc,
-                badge,
-                &self.fmt_single_lead,
-                Rect {
-                    x: x0 + inner_w - 56.0,
-                    y,
-                    w: 56.0,
-                    h: row_h,
-                },
+                "最近搜索",
+                &self.fmt_exp_tiny_left,
+                Rect { x: x0, y, w: inner_w, h: 14.0 },
                 brush,
                 text_sec,
             );
-            layout.push(SearchHit::Site(i), row);
-            y += row_h;
+            y += 16.0;
+            let mut hx = x0;
+            for (i, q) in history.iter().enumerate().take(8) {
+                let w = self
+                    .measure_text_width(q, &self.fmt_single_lead, 200.0)
+                    .ceil()
+                    .clamp(24.0, 200.0)
+                    + 16.0;
+                if hx > x0 && hx + w > x0 + inner_w + 0.5 {
+                    hx = x0;
+                    y += chip_h + 6.0;
+                }
+                if y + chip_h > bottom {
+                    break;
+                }
+                let chip = Rect {
+                    x: hx,
+                    y,
+                    w,
+                    h: chip_h,
+                };
+                fill_round(chip, 7.0, chip_fill(hover == SearchHit::History(i)));
+                self.draw_raw_text(
+                    dc,
+                    q,
+                    &self.fmt_single_lead,
+                    Rect {
+                        x: hx + 8.0,
+                        y: y + 2.0,
+                        w: w - 16.0,
+                        h: chip_h - 4.0,
+                    },
+                    brush,
+                    text_pri,
+                );
+                layout.push(SearchHit::History(i), chip);
+                hx += w + 6.0;
+            }
         }
     }
 
-    /// Decode + upload the knowledge card thumbnail (cached by card key).
-    fn kb_bitmap(
-        &self,
-        dc: &ID2D1DeviceContext5,
-        kb: &crate::knowledge::KnowledgeCard,
-    ) -> Option<ID2D1Bitmap1> {
-        let bytes = kb.image.as_ref()?;
-        let key = kb.image_key();
-        let mut cache = self.kb_image.borrow_mut();
-        let stale = cache.as_ref().is_none_or(|(k, _)| k != &key);
-        if stale {
-            let decoded = crate::gfx::album_art::AlbumArt::decode_with_max_edge(bytes.as_slice(), 96)
-                .ok()
-                .and_then(|art| art.upload(dc).ok());
-            *cache = decoded.map(|b| (key.clone(), b));
+    /// Decode + upload the favicon for a bookmark host. Fetches once in the
+    /// background and caches on disk (same cache as the search bar icons).
+    fn bookmark_bitmap(&self, dc: &ID2D1DeviceContext5, host: &str) -> Option<ID2D1Bitmap1> {
+        if host.is_empty() {
+            return None;
         }
-        cache.as_ref().map(|(_, b)| b.clone())
+        if let Some(entry) = self.bookmark_icons.borrow().get(host) {
+            return entry.clone();
+        }
+        let ready = self
+            .bookmark_favicons
+            .lock()
+            .ok()
+            .and_then(|store| store.get(host).cloned());
+        if let Some(opt_bytes) = ready {
+            self.bookmark_inflight.borrow_mut().remove(host);
+            let bmp = opt_bytes.and_then(|bytes| {
+                crate::gfx::album_art::AlbumArt::decode_with_max_edge(bytes.as_slice(), 64)
+                    .ok()
+                    .and_then(|art| art.upload(dc).ok())
+            });
+            self.bookmark_icons
+                .borrow_mut()
+                .insert(host.to_string(), bmp.clone());
+            return bmp;
+        }
+        if self.bookmark_inflight.borrow_mut().insert(host.to_string()) {
+            let host_owned = host.to_string();
+            let store = self.bookmark_favicons.clone();
+            std::thread::spawn(move || {
+                let bytes = crate::search::read_cached_favicon(&host_owned).or_else(|| {
+                    crate::search::fetch_favicon(
+                        &host_owned,
+                        &std::sync::atomic::AtomicBool::new(false),
+                    )
+                });
+                if let Some(b) = &bytes {
+                    crate::search::write_cached_favicon(&host_owned, b);
+                }
+                if let Ok(mut map) = store.lock() {
+                    map.insert(host_owned, bytes.map(std::sync::Arc::new));
+                }
+            });
+        }
+        None
     }
 
     /// Draw a bitmap cropped to a square and clipped to a rounded rect.
@@ -4043,43 +4073,7 @@ impl WidgetRenderer {
         }
     }
 
-    /// Draw a wrapped paragraph (the knowledge extract), right-to-left when
-    /// the text is Arabic.
-    fn draw_wrapped_paragraph(
-        &self,
-        dc: &ID2D1DeviceContext5,
-        brush: &ID2D1SolidColorBrush,
-        text: &str,
-        rect: Rect,
-        color: D2D1_COLOR_F,
-    ) {
-        if text.trim().is_empty() || rect.w < 8.0 || rect.h < 8.0 {
-            return;
-        }
-        crate::gfx::with_utf16(text, |wide| unsafe {
-            let Ok(layout) =
-                self.dwrite_factory
-                    .CreateTextLayout(wide, &self.fmt_clip_wrap, rect.w, rect.h)
-            else {
-                return;
-            };
-            if crate::search::is_rtl_text(text) {
-                let _ = layout.SetReadingDirection(
-                    windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
-                );
-            }
-            brush.SetColor(&color);
-            ID2D1RenderTarget::DrawTextLayout(
-                dc,
-                D2D_POINT_2F { x: rect.x, y: rect.y },
-                &layout,
-                brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            );
-        });
-    }
-
-    /// Like `draw_direct_text`, but the text is content (a Wikipedia title or
+    /// Like `draw_direct_text`, but the text is content (a bookmark name or a
     /// query) and must not go through the UI translation table.
     fn draw_raw_text(
         &self,
