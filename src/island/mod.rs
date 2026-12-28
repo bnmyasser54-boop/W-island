@@ -1455,7 +1455,8 @@ impl IslandWindow {
     }
 
     fn set_search_focus(&self, want_focus: bool) {
-        use windows::Win32::UI::WindowsAndMessaging::{SetFocus, SetWindowPos, SWP_FRAMECHANGED};
+        use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_FRAMECHANGED};
         unsafe {
             let cur = GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32;
             let next = if want_focus {
@@ -1476,7 +1477,7 @@ impl IslandWindow {
                 );
             }
             if want_focus {
-                let _ = SetFocus(Some(self.hwnd));
+                let _ = SetFocus(self.hwnd);
             }
         }
     }
