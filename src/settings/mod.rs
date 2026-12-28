@@ -9027,11 +9027,15 @@ impl SettingsWindow {
         // Site editor.
         if self.search_edit_open {
             let ed_top = row_y + 6.0;
+            let kw_val = self.search_kw_buf.clone();
+            let name_val = self.search_name_buf.clone();
+            let home_val = self.search_home_buf.clone();
+            let fmt_val = self.search_fmt_buf.clone();
             let fields: [(WeatherInputField, &str, &str, f32); 4] = [
-                (WeatherInputField::SearchKeyword, "关键词（如 yt）", &self.search_kw_buf.clone(), 150.0),
-                (WeatherInputField::SearchName, "名称（如 YouTube）", &self.search_name_buf.clone(), 220.0),
-                (WeatherInputField::SearchHome, "主页地址（如 https://example.com/）", &self.search_home_buf.clone(), 330.0),
-                (WeatherInputField::SearchFormat, "搜索地址格式（含 %s，留空直达）", &self.search_fmt_buf.clone(), 330.0),
+                (WeatherInputField::SearchKeyword, "关键词（如 yt）", &kw_val, 150.0),
+                (WeatherInputField::SearchName, "名称（如 YouTube）", &name_val, 220.0),
+                (WeatherInputField::SearchHome, "主页地址（如 https://example.com/）", &home_val, 330.0),
+                (WeatherInputField::SearchFormat, "搜索地址格式（含 %s，留空直达）", &fmt_val, 330.0),
             ];
             for (fi, (field, placeholder, val, wdt)) in fields.iter().enumerate() {
                 let fr = Rect {

@@ -30,7 +30,16 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        run: cargo build --release --locked
+        shell: pwsh
+        run: |
+          cargo build --release --locked 2>&1 | Tee-Object -FilePath build.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Get-Content build.log | Where-Object { $_ -match 'error(\[|:)' } | Select-Object -First 60 | ForEach-Object {
+              Write-Host "::error::$_"
+            }
+            exit $code
+          }
 
       - name: Verify artifact
         shell: pwsh
