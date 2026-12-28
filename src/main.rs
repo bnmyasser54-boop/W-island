@@ -13,6 +13,7 @@ mod gfx;
 mod hotkey;
 mod i18n;
 mod island;
+mod knowledge;
 mod logger;
 mod lyrics;
 mod physics;
@@ -768,6 +769,15 @@ fn handle_island_event(
             app.cfg.ai_quota_expanded_style = style;
             app.cfg.save();
             app.island.mark_dirty();
+        }
+        IslandEvent::OpenUrl(url) => {
+            if !url.trim().is_empty() {
+                let wide = windows::core::HSTRING::from(url.as_str());
+                unsafe {
+                    ShellExecuteW(None, w!("open"), &wide, None, None, SW_SHOW);
+                }
+                logger::info("SEARCH", &format!("Opened {url}"));
+            }
         }
     }
 }

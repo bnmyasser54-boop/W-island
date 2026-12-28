@@ -186,6 +186,44 @@ impl FileRelayCardLayout {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchHit {
+    #[default]
+    None,
+    /// One row of the site list (index into `all_search_sites`).
+    Site(usize),
+    /// One row of the recent-search list (index into `search_history`).
+    History(usize),
+    /// "More" / "Less": show the full extract.
+    More,
+    /// The source line: open the article.
+    Source,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchCardLayout {
+    pub zones: Vec<(SearchHit, Rect)>,
+}
+
+impl SearchCardLayout {
+    pub fn clear(&mut self) {
+        self.zones.clear();
+    }
+
+    pub fn push(&mut self, hit: SearchHit, rect: Rect) {
+        self.zones.push((hit, rect));
+    }
+
+    pub fn hit_test(&self, x: f32, y: f32) -> SearchHit {
+        for &(hit, r) in &self.zones {
+            if r.contains(x, y) {
+                return hit;
+            }
+        }
+        SearchHit::None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AiQuotaHit {
     #[default]
     None,
@@ -2591,6 +2629,8 @@ pub struct WidgetRenderer {
     round_stroke: Option<ID2D1StrokeStyle>,
     clip_thumbs: std::cell::RefCell<std::collections::HashMap<u64, ID2D1Bitmap1>>,
     file_relay_icons: std::cell::RefCell<std::collections::HashMap<String, Option<ID2D1Bitmap1>>>,
+    /// Decoded Wikipedia thumbnail of the search knowledge card: (key, bitmap).
+    kb_image: std::cell::RefCell<Option<(String, ID2D1Bitmap1)>>,
     /// 天氣特效平滑過渡與物理地表狀態機（積水／積雪／融化／蒸散／風勢慣性）。
     weather_vfx_tr: std::cell::Cell<crate::weather_vfx::WeatherTransition>,
     /// 电量展开卡片滚动与跑马灯状态缓存（单次借用、单行内释放避免重入）。
@@ -2864,6 +2904,7 @@ impl WidgetRenderer {
             round_stroke,
             clip_thumbs: std::cell::RefCell::new(std::collections::HashMap::new()),
             file_relay_icons: std::cell::RefCell::new(std::collections::HashMap::new()),
+            kb_image: std::cell::RefCell::new(None),
             weather_vfx_tr: std::cell::Cell::new(crate::weather_vfx::WeatherTransition::new()),
             battery_card: std::cell::RefCell::new(BatteryCardState::default()),
             weather_sky_brush: std::cell::RefCell::new(None),
@@ -3289,6 +3330,7 @@ impl WidgetRenderer {
         self.weather_svg.borrow_mut().clear();
         *self.weather_sky_brush.borrow_mut() = None;
         self.clip_thumbs.borrow_mut().clear();
+        *self.kb_image.borrow_mut() = None;
         let bc = self.battery_card.get_mut();
         bc.slots = Default::default();
         bc.tick = 0;
@@ -3478,6 +3520,9 @@ impl WidgetRenderer {
         clock_layout: &mut ClockCardLayout,
         ai_layout: &mut AiQuotaCardLayout,
         file_relay_layout: &mut FileRelayCardLayout,
+        search_hover: SearchHit,
+        search_layout: &mut SearchCardLayout,
+        search_card: Option<&crate::island::SearchCardView>,
     ) {
         if alpha <= 0.01 || pill.w < 160.0 || pill.h < 90.0 {
             return;
@@ -3591,7 +3636,17 @@ impl WidgetRenderer {
                 );
             }
             WidgetKind::Search => {
-                self.draw_expanded_search(dc, brush, cfg, pill, is_dark, alpha);
+                self.draw_expanded_search(
+                    dc,
+                    brush,
+                    cfg,
+                    pill,
+                    is_dark,
+                    alpha,
+                    search_hover,
+                    search_layout,
+                    search_card,
+                );
             }
         }
     }
@@ -3616,6 +3671,7 @@ impl WidgetRenderer {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_expanded_search(
         &self,
         dc: &ID2D1DeviceContext5,
@@ -3624,6 +3680,9 @@ impl WidgetRenderer {
         pill: Rect,
         is_dark: bool,
         alpha: f32,
+        hover: SearchHit,
+        layout: &mut SearchCardLayout,
+        card: Option<&crate::island::SearchCardView>,
     ) {
         let text_pri = primary_text_color(is_dark, alpha);
         let text_sec = secondary_text_color(is_dark, alpha);
@@ -3635,43 +3694,205 @@ impl WidgetRenderer {
         let acc_col = rgba(accent_rgb[0], accent_rgb[1], accent_rgb[2], 0.96 * alpha);
         let pad_x = 14.0;
         let inner_w = (pill.w - pad_x * 2.0).max(160.0);
+        let x0 = pill.x + pad_x;
+        let bottom = pill.y + pill.h - 10.0;
+        let mut y = pill.y + 12.0;
+        let hover_fill = |on: bool| -> D2D1_COLOR_F {
+            if !on {
+                rgba(0.0, 0.0, 0.0, 0.0)
+            } else if is_dark {
+                rgba(1.0, 1.0, 1.0, 0.10 * alpha)
+            } else {
+                rgba(0.0, 0.0, 0.0, 0.06 * alpha)
+            }
+        };
+        let row_bg = |rect: Rect, on: bool| {
+            if on {
+                unsafe {
+                    brush.SetColor(&hover_fill(true));
+                    dc.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: rect.d2d(),
+                            radiusX: 7.0,
+                            radiusY: 7.0,
+                        },
+                        brush,
+                    );
+                }
+            }
+        };
 
-        // Header: title + hint (draw_direct_text translates internally).
-        let title = "搜索";
-        let hint = "输入关键词加空格快速搜索，如 yt + 空格";
-        self.draw_direct_text(
-            dc,
-            title,
-            &self.fmt_single_lead,
-            Rect { x: pill.x + pad_x, y: pill.y + 12.0, w: inner_w, h: SINGLE_LINE_H },
-            brush,
-            text_pri,
-        );
-        self.draw_direct_text(
-            dc,
-            hint,
-            &self.fmt_single_lead,
-            Rect { x: pill.x + pad_x, y: pill.y + 30.0, w: inner_w, h: SINGLE_LINE_H },
-            brush,
-            text_sec,
-        );
+        // --- Knowledge card: image + title + description + source + extract ---
+        if let Some(view) = card {
+            if let Some(kb) = view.card.as_ref() {
+                let img = 54.0;
+                let img_r = Rect { x: x0, y, w: img, h: img };
+                match self.kb_bitmap(dc, kb) {
+                    Some(bmp) => self.draw_bitmap_rounded(dc, &bmp, img_r, 10.0, alpha),
+                    None => unsafe {
+                        brush.SetColor(&rgba(
+                            accent_rgb[0],
+                            accent_rgb[1],
+                            accent_rgb[2],
+                            0.16 * alpha,
+                        ));
+                        dc.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: img_r.d2d(),
+                                radiusX: 10.0,
+                                radiusY: 10.0,
+                            },
+                            brush,
+                        );
+                    },
+                }
+                let tx = x0 + img + 10.0;
+                let tw = (x0 + inner_w - tx).max(80.0);
+                self.draw_raw_text(
+                    dc,
+                    &kb.title,
+                    &self.fmt_exp_hdr_bold,
+                    Rect { x: tx, y: y - 2.0, w: tw, h: 18.0 },
+                    brush,
+                    text_pri,
+                );
+                if !kb.description.is_empty() {
+                    self.draw_raw_text(
+                        dc,
+                        &kb.description,
+                        &self.fmt_exp_sub,
+                        Rect { x: tx, y: y + 16.0, w: tw, h: 15.0 },
+                        brush,
+                        text_sec,
+                    );
+                }
+                // Source link: opens the article.
+                let src_r = Rect { x: tx, y: y + 34.0, w: tw, h: 16.0 };
+                self.draw_raw_text(
+                    dc,
+                    "Wikipedia ↗",
+                    &self.fmt_exp_tiny_left,
+                    src_r,
+                    brush,
+                    if hover == SearchHit::Source { text_pri } else { acc_col },
+                );
+                layout.push(SearchHit::Source, src_r);
+                y += img + 8.0;
 
-        // Site list: keyword chip + name + home/search badge.
+                // Extract paragraph: 2 lines, or the full text with "More".
+                let extract_h = if view.more { 132.0 } else { 30.0 };
+                self.draw_wrapped_paragraph(
+                    dc,
+                    brush,
+                    &kb.extract,
+                    Rect { x: x0, y, w: inner_w, h: extract_h },
+                    text_pri,
+                );
+                y += extract_h + 2.0;
+
+                // "More" / "Less" button.
+                let btn_w = 56.0;
+                let btn_h = 20.0;
+                let btn = Rect { x: x0 + inner_w - btn_w, y, w: btn_w, h: btn_h };
+                let label = if view.more { "收起" } else { "更多" };
+                unsafe {
+                    brush.SetColor(&rgba(
+                        accent_rgb[0],
+                        accent_rgb[1],
+                        accent_rgb[2],
+                        if hover == SearchHit::More { 0.26 } else { 0.16 } * alpha,
+                    ));
+                    dc.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: btn.d2d(),
+                            radiusX: btn_h * 0.5,
+                            radiusY: btn_h * 0.5,
+                        },
+                        brush,
+                    );
+                }
+                self.draw_direct_text(dc, label, &self.fmt_exp_btn, btn, brush, acc_col);
+                layout.push(SearchHit::More, btn);
+                y += btn_h + 8.0;
+
+                // Divider.
+                unsafe {
+                    brush.SetColor(&rgba(0.5, 0.5, 0.5, 0.12 * alpha));
+                    dc.FillRectangle(&Rect { x: x0, y, w: inner_w, h: 1.0 }.d2d(), brush);
+                }
+                y += 8.0;
+            } else if view.loading {
+                self.draw_direct_text(
+                    dc,
+                    "正在获取百科摘要…",
+                    &self.fmt_single_lead,
+                    Rect { x: x0, y, w: inner_w, h: SINGLE_LINE_H },
+                    brush,
+                    text_sec,
+                );
+                y += 22.0;
+            }
+
+            // --- Recent searches: click to put the query back in the bar ---
+            if !view.history.is_empty() && y + 18.0 < bottom {
+                self.draw_direct_text(
+                    dc,
+                    "最近搜索",
+                    &self.fmt_exp_tiny_left,
+                    Rect { x: x0, y, w: inner_w, h: 14.0 },
+                    brush,
+                    text_sec,
+                );
+                y += 16.0;
+                let row_h = 22.0;
+                for (i, q) in view.history.iter().enumerate().take(3) {
+                    if y + row_h > bottom {
+                        break;
+                    }
+                    let row = Rect { x: x0 - 4.0, y, w: inner_w + 8.0, h: row_h };
+                    row_bg(row, hover == SearchHit::History(i));
+                    self.draw_raw_text(
+                        dc,
+                        q,
+                        &self.fmt_single_lead,
+                        Rect { x: x0 + 4.0, y: y + 2.0, w: inner_w - 8.0, h: row_h - 4.0 },
+                        brush,
+                        text_pri,
+                    );
+                    layout.push(SearchHit::History(i), row);
+                    y += row_h;
+                }
+                y += 4.0;
+            }
+        }
+
+        // --- Site list: click a keyword to put it in the search bar ---
         let sites = cfg.all_search_sites();
-        let top = pill.y + 56.0;
         let row_h = 22.0;
+        if y + 16.0 < bottom {
+            self.draw_direct_text(
+                dc,
+                "站点",
+                &self.fmt_exp_tiny_left,
+                Rect { x: x0, y, w: inner_w, h: 14.0 },
+                brush,
+                text_sec,
+            );
+            y += 16.0;
+        }
         for (i, site) in sites.iter().enumerate() {
-            let y = top + row_h * i as f32;
-            if y + row_h > pill.y + pill.h - 8.0 {
+            if y + row_h > bottom {
                 break;
             }
+            let row = Rect { x: x0 - 4.0, y, w: inner_w + 8.0, h: row_h };
+            row_bg(row, hover == SearchHit::Site(i));
             let kw = format!("{} ", site.keyword);
             let kw_w = self
                 .measure_text_width(&kw, &self.fmt_single_lead, 80.0)
                 .ceil()
                 .clamp(28.0, 72.0);
             let chip = Rect {
-                x: pill.x + pad_x,
+                x: x0,
                 y: y + 2.0,
                 w: kw_w,
                 h: row_h - 4.0,
@@ -3684,7 +3905,7 @@ impl WidgetRenderer {
             unsafe {
                 brush.SetColor(&chip_col);
                 dc.FillRoundedRectangle(
-                    &windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT {
+                    &D2D1_ROUNDED_RECT {
                         rect: chip.d2d(),
                         radiusX: 6.0,
                         radiusY: 6.0,
@@ -3708,7 +3929,7 @@ impl WidgetRenderer {
                 Rect {
                     x: name_x,
                     y,
-                    w: (pill.x + pad_x + inner_w - name_x - 90.0).max(40.0),
+                    w: (x0 + inner_w - name_x - 56.0).max(40.0),
                     h: row_h,
                 },
                 brush,
@@ -3720,30 +3941,168 @@ impl WidgetRenderer {
                 badge,
                 &self.fmt_single_lead,
                 Rect {
-                    x: pill.x + pad_x + inner_w - 60.0,
+                    x: x0 + inner_w - 56.0,
                     y,
-                    w: 60.0,
+                    w: 56.0,
                     h: row_h,
                 },
                 brush,
                 text_sec,
             );
-            // Divider.
-            if i + 1 < sites.len() {
-                unsafe {
-                    brush.SetColor(&rgba(0.5, 0.5, 0.5, 0.10 * alpha));
-                    let line = Rect {
-                        x: pill.x + pad_x,
-                        y: y + row_h - 0.5,
-                        w: inner_w,
-                        h: 0.5,
+            layout.push(SearchHit::Site(i), row);
+            y += row_h;
+        }
+    }
+
+    /// Decode + upload the knowledge card thumbnail (cached by card key).
+    fn kb_bitmap(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        kb: &crate::knowledge::KnowledgeCard,
+    ) -> Option<ID2D1Bitmap1> {
+        let bytes = kb.image.as_ref()?;
+        let key = kb.image_key();
+        let mut cache = self.kb_image.borrow_mut();
+        let stale = cache.as_ref().is_none_or(|(k, _)| k != &key);
+        if stale {
+            let decoded = crate::gfx::album_art::AlbumArt::decode_with_max_edge(bytes.as_slice(), 96)
+                .ok()
+                .and_then(|art| art.upload(dc).ok());
+            *cache = decoded.map(|b| (key.clone(), b));
+        }
+        cache.as_ref().map(|(_, b)| b.clone())
+    }
+
+    /// Draw a bitmap cropped to a square and clipped to a rounded rect.
+    fn draw_bitmap_rounded(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        bmp: &ID2D1Bitmap1,
+        rect: Rect,
+        radius: f32,
+        alpha: f32,
+    ) {
+        let bsize = unsafe { bmp.GetSize() };
+        let side = bsize.width.min(bsize.height).max(1.0);
+        let src = D2D_RECT_F {
+            left: (bsize.width - side) * 0.5,
+            top: (bsize.height - side) * 0.5,
+            right: (bsize.width + side) * 0.5,
+            bottom: (bsize.height + side) * 0.5,
+        };
+        let dst = D2D_RECT_F {
+            left: rect.x,
+            top: rect.y,
+            right: rect.x + rect.w,
+            bottom: rect.y + rect.h,
+        };
+        unsafe {
+            let geo = dc.GetFactory().ok().and_then(|factory| {
+                factory
+                    .CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
+                        rect: dst,
+                        radiusX: radius,
+                        radiusY: radius,
+                    })
+                    .ok()
+            });
+            match geo {
+                Some(geo) => {
+                    let mut params = windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: dst,
+                        geometricMask: std::mem::ManuallyDrop::new(Some(geo.into())),
+                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
+                        opacity: 1.0,
+                        opacityBrush: std::mem::ManuallyDrop::new(None),
+                        layerOptions: windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS1_NONE,
                     };
-                    dc.FillRectangle(&line.d2d(), brush);
+                    dc.PushLayer(&params, None);
+                    ID2D1RenderTarget::DrawBitmap(
+                        dc,
+                        bmp,
+                        Some(&dst),
+                        alpha,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        Some(&src),
+                    );
+                    dc.PopLayer();
+                    std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+                }
+                None => {
+                    ID2D1RenderTarget::DrawBitmap(
+                        dc,
+                        bmp,
+                        Some(&dst),
+                        alpha,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        Some(&src),
+                    );
                 }
             }
         }
     }
 
+    /// Draw a wrapped paragraph (the knowledge extract), right-to-left when
+    /// the text is Arabic.
+    fn draw_wrapped_paragraph(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        brush: &ID2D1SolidColorBrush,
+        text: &str,
+        rect: Rect,
+        color: D2D1_COLOR_F,
+    ) {
+        if text.trim().is_empty() || rect.w < 8.0 || rect.h < 8.0 {
+            return;
+        }
+        crate::gfx::with_utf16(text, |wide| unsafe {
+            let Ok(layout) =
+                self.dwrite_factory
+                    .CreateTextLayout(wide, &self.fmt_clip_wrap, rect.w, rect.h)
+            else {
+                return;
+            };
+            if crate::search::is_rtl_text(text) {
+                let _ = layout.SetReadingDirection(
+                    windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+                );
+            }
+            brush.SetColor(&color);
+            ID2D1RenderTarget::DrawTextLayout(
+                dc,
+                D2D_POINT_2F { x: rect.x, y: rect.y },
+                &layout,
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            );
+        });
+    }
+
+    /// Like `draw_direct_text`, but the text is content (a Wikipedia title or
+    /// query) and must not go through the UI translation table.
+    fn draw_raw_text(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+        rect: Rect,
+        brush: &ID2D1SolidColorBrush,
+        color: D2D1_COLOR_F,
+    ) {
+        crate::gfx::with_utf16(text, |wide| unsafe {
+            brush.SetColor(&color);
+            ID2D1RenderTarget::DrawText(
+                dc,
+                wide,
+                fmt,
+                &rect.d2d(),
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
+        });
+    }
     #[allow(clippy::too_many_arguments)]
     fn draw_file_relay_widget(
         &self,

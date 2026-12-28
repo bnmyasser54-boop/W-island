@@ -501,6 +501,7 @@ pub enum HitTarget {
     Clock(crate::widgets::ClockHit),
     AiQuota(crate::widgets::AiQuotaHit),
     FileRelay(crate::widgets::FileRelayHit),
+    Search(crate::widgets::SearchHit),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -563,6 +564,7 @@ pub struct IslandLayout {
     pub clock_layout: crate::widgets::ClockCardLayout,
     pub ai_layout: crate::widgets::AiQuotaCardLayout,
     pub file_relay_layout: crate::widgets::FileRelayCardLayout,
+    pub search_layout: crate::widgets::SearchCardLayout,
     panel_opacity: f32,
     side_shape: Option<SideShape>,
 }
@@ -3020,6 +3022,14 @@ impl IslandRenderer {
                     HitTarget::None
                 };
             }
+            let search_hit = layout.search_layout.hit_test(x, y);
+            if search_hit != crate::widgets::SearchHit::None {
+                return if layout.panel_opacity >= 0.65 {
+                    HitTarget::Search(search_hit)
+                } else {
+                    HitTarget::None
+                };
+            }
         }
         if layout.art_hit.contains(x, y) {
             return HitTarget::AlbumArt;
@@ -3189,6 +3199,7 @@ impl IslandRenderer {
         liquid_glass_prepass: bool,
         motion_enabled: bool,
         search: Option<&crate::island::SearchFrame>,
+        search_card: Option<&crate::island::SearchCardView>,
         weather_bg_hook: Option<&mut dyn FnMut(Rect) -> bool>,
     ) {
         self.sync_toast_bitmaps(dc, toast);
@@ -3391,6 +3402,7 @@ impl IslandRenderer {
         self.layout.clock_layout.clear();
         self.layout.ai_layout.clear();
         self.layout.file_relay_layout.clear();
+        self.layout.search_layout.clear();
         let clip_hover = match hover_target {
             HitTarget::Clipboard(ch) => ch,
             _ => crate::widgets::ClipboardHit::None,
@@ -3929,6 +3941,12 @@ impl IslandRenderer {
                         &mut renderer.layout.clock_layout,
                         &mut renderer.layout.ai_layout,
                         &mut renderer.layout.file_relay_layout,
+                        match hover_target {
+                            HitTarget::Search(sh) => sh,
+                            _ => crate::widgets::SearchHit::None,
+                        },
+                        &mut renderer.layout.search_layout,
+                        search_card,
                     );
                     renderer.draw_widget_card_settings_btn(
                         dc,
