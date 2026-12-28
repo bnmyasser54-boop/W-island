@@ -1745,6 +1745,7 @@ unsafe extern "system" fn settings_wndproc(
                     sw.set_hotkey_conflicts(
                         app.hotkeys.conflict_visible,
                         app.hotkeys.conflict_expand,
+                        app.hotkeys.conflict_search,
                     );
                     let snap = app.smtc.snapshot();
                     app.island.mark_dirty();
@@ -1761,6 +1762,7 @@ unsafe extern "system" fn settings_wndproc(
                     sw.set_hotkey_conflicts(
                         app.hotkeys.conflict_visible,
                         app.hotkeys.conflict_expand,
+                        app.hotkeys.conflict_search,
                     );
                 }
                 if ui_changed {

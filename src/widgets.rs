@@ -1817,6 +1817,7 @@ pub fn compute_widget_hit_rects(
         (WidgetKind::AiQuota, Rect::default()),
         (WidgetKind::FileRelay, Rect::default()),
         (WidgetKind::Disk, Rect::default()),
+        (WidgetKind::Search, Rect::default()),
     ];
     let half_gap = WIDGET_ITEM_GAP * 0.5;
     for kind in WidgetKind::ALL {
