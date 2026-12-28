@@ -7045,23 +7045,12 @@ fn format_local_time_strings(
         7 => "Jul", 8 => "Aug", 9 => "Sep", 10 => "Oct", 11 => "Nov", _ => "Dec",
     };
     let show_secs = style.shows_seconds();
-    let time_part = if use_24h {
-        if show_secs {
-            format!("{:02}:{:02}:{:02}", hour, minute, second)
-        } else {
-            format!("{:02}:{:02}", hour, minute)
-        }
+    // 24-hour or 12-hour, with no AM/PM suffix either way.
+    let hour_shown = if use_24h { hour } else { crate::config::hour_on_12(hour) };
+    let time_part = if show_secs {
+        format!("{:02}:{:02}:{:02}", hour_shown, minute, second)
     } else {
-        let h12 = match hour % 12 {
-            0 => 12,
-            h => h,
-        };
-        let meridiem = if hour < 12 { "AM" } else { "PM" };
-        if show_secs {
-            format!("{:02}:{:02}:{:02} {}", h12, minute, second, meridiem)
-        } else {
-            format!("{:02}:{:02} {}", h12, minute, meridiem)
-        }
+        format!("{:02}:{:02}", hour_shown, minute)
     };
     let compact = match style {
         crate::config::IdleTimeStyle::MonthDayCn
@@ -7111,16 +7100,7 @@ pub(super) fn current_xiaoyu_subline(use_24h: bool) -> String {
         st.wYear, st.wMonth, st.wDay, st.wDayOfWeek, st.wHour, st.wMinute, st.wSecond, use_24h,
         crate::config::IdleTimeStyle::TimeOnly,
     );
-    if use_24h {
-        format!("{} · {:02}:{:02}", date, st.wHour, st.wMinute)
-    } else {
-        let h12 = match st.wHour % 12 {
-            0 => 12,
-            h => h,
-        };
-        let meridiem = if st.wHour < 12 { "AM" } else { "PM" };
-        format!("{} · {:02}:{:02} {}", date, h12, st.wMinute, meridiem)
-    }
+    format!("{} · {}", date, crate::config::fmt_clock(use_24h, st.wHour as u32, st.wMinute as u32))
 }
 
 fn draw_text_utf16_no_snap(

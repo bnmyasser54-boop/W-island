@@ -508,7 +508,7 @@ fn default_true() -> bool {
 
 impl AlarmItem {
     pub fn time_text(&self) -> String {
-        format!("{:02}:{:02}", self.hour.min(23), self.minute.min(59))
+        crate::config::fmt_clock(crate::config::use_24h(), u32::from(self.hour.min(23)), u32::from(self.minute.min(59)))
     }
 
     pub fn repeat_summary(&self) -> String {
@@ -1076,9 +1076,9 @@ impl ClockService {
                 sn.ringtone_override,
                 sn.label,
                 if crate::i18n::is_english() {
-                    format!("{:02}:{:02} Snoozed", local_st.wHour, local_st.wMinute)
+                    format!("{} Snoozed", crate::config::fmt_clock(crate::config::use_24h(), u32::from(local_st.wHour), u32::from(local_st.wMinute)))
                 } else {
-                    format!("{:02}:{:02} 稍后提醒", local_st.wHour, local_st.wMinute)
+                    format!("{} 稍后提醒", crate::config::fmt_clock(crate::config::use_24h(), u32::from(local_st.wHour), u32::from(local_st.wMinute)))
                 },
                 alarm_sound,
             );
@@ -1299,10 +1299,10 @@ impl ClockService {
                     None
                 };
                 let primary_label = if let Some(entry) = default_entry {
-                    format!("{} {:02}:{:02}", crate::i18n::tr(entry.display_name()), entry.hour, entry.minute)
+                    format!("{} {}", crate::i18n::tr(entry.display_name()), crate::config::fmt_clock(crate::config::use_24h(), u32::from(entry.hour), u32::from(entry.minute)))
                 } else {
                     let local_city = crate::i18n::tr(local_city_name_from_offset(local_offset_min));
-                    format!("{} {:02}:{:02}", local_city, local_st.wHour, local_st.wMinute)
+                    format!("{} {}", local_city, crate::config::fmt_clock(crate::config::use_24h(), u32::from(local_st.wHour), u32::from(local_st.wMinute)))
                 };
                 match style {
                     ClockWidgetStyle::WorldDual => {
@@ -1312,7 +1312,7 @@ impl ClockService {
                         if let Some(sec_e) = second_entry {
                             (
                                 primary_label,
-                                format!("{} {:02}:{:02}", crate::i18n::tr(sec_e.display_name()), sec_e.hour, sec_e.minute),
+                                format!("{} {}", crate::i18n::tr(sec_e.display_name()), crate::config::fmt_clock(crate::config::use_24h(), u32::from(sec_e.hour), u32::from(sec_e.minute))),
                                 String::new(),
                                 None,
                                 ClockCompactAccent::Neutral,

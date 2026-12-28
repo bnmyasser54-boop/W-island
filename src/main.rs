@@ -16,6 +16,7 @@ mod island;
 mod logger;
 mod lyrics;
 mod prayer;
+mod prayer_phrase;
 mod physics;
 mod power;
 mod settings;

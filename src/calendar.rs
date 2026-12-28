@@ -114,11 +114,10 @@ pub struct CalendarEvent {
 
 impl CalendarEvent {
     pub fn time_label(&self) -> String {
+        let hhmm = |m: u16| crate::config::fmt_clock(crate::config::use_24h(), u32::from(m / 60), u32::from(m % 60));
         match (self.start_min, self.end_min) {
-            (Some(s), Some(e)) if e > s => {
-                format!("{:02}:{:02}-{:02}:{:02}", s / 60, s % 60, e / 60, e % 60)
-            }
-            (Some(m), _) => format!("{:02}:{:02}", m / 60, m % 60),
+            (Some(s), Some(e)) if e > s => format!("{}-{}", hhmm(s), hhmm(e)),
+            (Some(m), _) => hhmm(m),
             (None, _) => "全天".to_string(),
         }
     }

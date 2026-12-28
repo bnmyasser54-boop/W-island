@@ -124,6 +124,8 @@ pub struct XiaoyuController {
     agent: super::agent::OfflineAgent,
     context_text: String,
     context_active: bool,
+    /// A line Xiaoyu owes the user once she has finished walking in.
+    pending_announce: Option<(String, Expression)>,
     context_expanded: String,
     context_requested: bool,
     context_checked_chat: bool,
@@ -167,7 +169,7 @@ impl XiaoyuController {
     pub fn new(seed: u64) -> Self {
         Self {
             agent: super::agent::OfflineAgent::default(),
-            context_text:String::new(), context_active:false,
+            context_text:String::new(), context_active:false, pending_announce: None,
             context_expanded:String::new(),context_requested:false,context_checked_chat:false,
             lifecycle: XiaoyuLifecycle::Hidden,
             rig: XiaoyuRig::new(),
@@ -334,6 +336,32 @@ impl XiaoyuController {
         }
     }
 
+    /// The prayer reminder: Xiaoyu steps in with a line of her own (no card
+    /// from the system). She enters first when she is not on stage yet.
+    pub fn announce(&mut self, text: String, expr: Expression) {
+        if self.lifecycle == XiaoyuLifecycle::Hidden || self.is_exiting() {
+            // She has to walk in first; the line waits for that.
+            self.start_enter_with_style(
+                EnterStyle::SlidePeek { from_left: false },
+                XIAOYU_COMPACT_REST_W,
+            );
+            self.pending_announce = Some((text, expr));
+            return;
+        }
+        self.say_now(text, expr);
+    }
+
+    /// Says the line right away (Xiaoyu is already on stage).
+    fn say_now(&mut self, text: String, expr: Expression) {
+        self.start_chat("", expr);
+        self.context_text = text;
+        self.phase_duration =
+            (2.6 + self.context_text.chars().count() as f32 * 0.13).clamp(4.65, 9.0);
+        self.context_active = true;
+        self.chat_cooldown = self.rng.range(20.0, 30.0);
+        self.greeted_since_enter = true;
+    }
+
     pub fn notify_user_activity(&mut self) {
         self.no_interaction_secs = 0.0;
         if self.lifecycle == XiaoyuLifecycle::Active && self.action == ActionKind::DeepSleep {
@@ -347,6 +375,7 @@ impl XiaoyuController {
     }
 
     pub fn hide_immediately(&mut self) {
+        self.pending_announce = None;
         self.lifecycle = XiaoyuLifecycle::Hidden;
         self.greeting_text = None;
         self.expanded_greeting_text = None;
@@ -800,9 +829,13 @@ impl XiaoyuController {
             self.lifecycle = XiaoyuLifecycle::Active;
             let limit = roam_half_limit(XIAOYU_COMPACT_REST_W);
             self.anchor_x = pose.body_x.clamp(-limit, limit);
-            self.action = ActionKind::IdleBreathe;
-            self.phase_elapsed = 0.0;
-            self.phase_duration = 0.9;
+            if let Some((text, expr)) = self.pending_announce.take() {
+                self.say_now(text, expr);
+            } else {
+                self.action = ActionKind::IdleBreathe;
+                self.phase_elapsed = 0.0;
+                self.phase_duration = 0.9;
+            }
         }
         pose
     }

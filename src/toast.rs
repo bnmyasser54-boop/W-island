@@ -366,7 +366,7 @@ impl Drop for ToastController {
 fn current_hhmm() -> String {
     unsafe {
         let st = GetLocalTime();
-        format!("{:02}:{:02}", st.wHour, st.wMinute)
+        crate::config::fmt_clock(crate::config::use_24h(), st.wHour as u32, st.wMinute as u32)
     }
 }
 

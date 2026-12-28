@@ -208,6 +208,49 @@ impl ToastSound {
     }
 }
 
+/// The app's 12/24-hour choice, kept where every module can read it (the
+/// clock widget, the toasts, the calendar) without threading the config through.
+static USE_24H: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[inline]
+pub fn set_use_24h(v: bool) {
+    USE_24H.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline]
+pub fn use_24h() -> bool {
+    USE_24H.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The hour on a 12-hour dial: 0 → 12, 13 → 1.
+#[inline]
+pub fn hour_on_12(hour: u32) -> u32 {
+    let h = hour % 12;
+    if h == 0 { 12 } else { h }
+}
+
+/// An hour and minute the way the app shows a clock time: "17:05" with the
+/// 24-hour format on, "05:05" with the 12-hour one. No AM/PM suffix anywhere:
+/// the app never shows it.
+pub fn fmt_clock(use_24h: bool, hour: u32, minute: u32) -> String {
+    let m = minute.min(59);
+    if use_24h {
+        format!("{:02}:{:02}", hour.min(23), m)
+    } else {
+        format!("{:02}:{:02}", hour_on_12(hour), m)
+    }
+}
+
+/// Like [`fmt_clock`], with seconds: "17:05:09" or "05:05:09".
+pub fn fmt_clock_secs(use_24h: bool, hour: u32, minute: u32, second: u32) -> String {
+    let s = second.min(59);
+    if use_24h {
+        format!("{:02}:{:02}:{:02}", hour.min(23), minute.min(59), s)
+    } else {
+        format!("{:02}:{:02}:{:02}", hour_on_12(hour), minute.min(59), s)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IslandPosition {
     Top,
@@ -577,6 +620,8 @@ pub struct AppConfig {
     pub prayer_volume_percent: u32,
     /// How the reminder card is styled.
     pub prayer_alert_style: crate::prayer::PrayerAlertStyle,
+    /// Xiaoyu's reminder line in English instead of Egyptian Arabic.
+    pub prayer_phrase_english: bool,
     /// What the compact strip shows: the time, the time left, or both in turn.
     pub prayer_display_mode: crate::prayer::PrayerDisplayMode,
     /// true = fixed-width search bar; false (default) = minimal pill that
@@ -733,7 +778,7 @@ impl Default for AppConfig {
             widget_expand_enabled: true,
             idle_content: IdleContent::Xiaoyu,
             side_idle_content: SideIdleContent::Xiaoyu,
-            use_24h_time: true,
+            use_24h_time: false,
             idle_time_style: IdleTimeStyle::MonthDayCn,
             show_compact_title: true,
             auto_hide_action: AutoHideAction::SwitchToIdle,
@@ -853,6 +898,7 @@ impl Default for AppConfig {
             prayer_ringtone: AlarmRingtone::Notify1,
             prayer_volume_percent: 60,
             prayer_alert_style: crate::prayer::PrayerAlertStyle::Classic,
+            prayer_phrase_english: false,
             prayer_display_mode: crate::prayer::PrayerDisplayMode::Time,
             search_fixed_mode: false,
             search_show_strip_icon: true,
@@ -1075,6 +1121,7 @@ impl AppConfig {
     }
 
     pub fn sanitize(&mut self) {
+        set_use_24h(self.use_24h_time);
         // Prayer times: a known city or valid coordinates, sane reminder.
         if !self.prayer_lat.is_finite() || !self.prayer_lon.is_finite() {
             self.prayer_lat = 30.0444;

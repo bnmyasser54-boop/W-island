@@ -94,15 +94,18 @@ pub enum PrayerAlertStyle {
     Comet,
     /// A glowing accent ring around the reminder card.
     Glow,
+    /// No card at all: Xiaoyu pops up and says a line about the prayer.
+    Xiaoyu,
 }
 
 impl PrayerAlertStyle {
-    pub const ALL: [Self; 3] = [Self::Classic, Self::Comet, Self::Glow];
+    pub const ALL: [Self; 4] = [Self::Classic, Self::Comet, Self::Glow, Self::Xiaoyu];
     pub fn label_zh(self) -> &'static str {
         match self {
             Self::Classic => "经典",
             Self::Comet => "彗星边框",
             Self::Glow => "光晕",
+            Self::Xiaoyu => "小雨提醒",
         }
     }
 }
@@ -467,18 +470,9 @@ pub struct PrayerSnapshot {
 
 pub fn format_hhmm(minutes: f64, use_24h: bool) -> String {
     let total = minutes.rem_euclid(24.0 * 60.0).round() as i64;
-    let h = total / 60;
-    let m = total % 60;
-    if use_24h {
-        format!("{:02}:{:02}", h, m)
-    } else {
-        let suffix = if h < 12 { "AM" } else { "PM" };
-        let h12 = match h % 12 {
-            0 => 12,
-            v => v,
-        };
-        format!("{}:{:02} {}", h12, m, suffix)
-    }
+    let h = (total / 60) as u32;
+    let m = (total % 60) as u32;
+    crate::config::fmt_clock(use_24h, h, m)
 }
 
 /// Fills a snapshot for the local date and time right now.

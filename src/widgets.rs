@@ -9206,15 +9206,19 @@ impl WidgetRenderer {
                 } else {
                     let local_str = if let Some(dname) = default_city_name {
                         let scroll_suf = if ck.world_clocks.len() > 3 { crate::i18n::pick("  ·  滚轮翻页", " · Scroll") } else { "" };
+                        let local_hm = crate::config::fmt_clock(cfg.use_24h_time, ck.local_hour as u32, ck.local_minute as u32);
                         if crate::i18n::is_english() {
-                            format!("Default: {dname} · Local {:02}:{:02}{scroll_suf}", ck.local_hour, ck.local_minute)
+                            format!("Default: {dname} · Local {local_hm}{scroll_suf}")
                         } else {
-                            format!("默认显示：{dname}  ·  本地 {:02}:{:02}{scroll_suf}", ck.local_hour, ck.local_minute)
+                            format!("默认显示：{dname}  ·  本地 {local_hm}{scroll_suf}")
                         }
-                    } else if crate::i18n::is_english() {
-                        format!("Local {:02}:{:02}:{:02} · Tap ★ to pin", ck.local_hour, ck.local_minute, ck.local_second)
                     } else {
-                        format!("本地时间  {:02}:{:02}:{:02}  ·  点★设默认", ck.local_hour, ck.local_minute, ck.local_second)
+                        let local_sec = crate::config::fmt_clock_secs(cfg.use_24h_time, ck.local_hour as u32, ck.local_minute as u32, ck.local_second as u32);
+                        if crate::i18n::is_english() {
+                            format!("Local {local_sec} · Tap ★ to pin")
+                        } else {
+                            format!("本地时间  {local_sec}  ·  点★设默认")
+                        }
                     };
                     self.draw_direct_text(dc, &local_str, &self.fmt_exp_tiny_left, Rect { x: body_x + 2.0, y: body_y, w: body_w - 68.0, h: 18.0 }, brush, muted);
                 }
@@ -9302,7 +9306,7 @@ impl WidgetRenderer {
                             brush,
                             muted,
                         );
-                        let time_str = format!("{:02}:{:02}", entry.hour, entry.minute);
+                        let time_str = crate::config::fmt_clock(cfg.use_24h_time, u32::from(entry.hour), u32::from(entry.minute));
                         self.draw_direct_text(
                             dc,
                             &time_str,

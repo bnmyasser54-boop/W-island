@@ -222,7 +222,7 @@ impl DropdownKind {
             Self::AutoHideAction => &["切换至待机", "暂停媒体后隐藏", "无媒体时隐藏"],
             Self::IdleContent => &["日期与时间", "纯空白胶囊", "小雨助手"],
             Self::SideIdleContent => &["小雨助手", "空白"],
-            Self::TimeFormat => &["24 小时制", "12 小时制"],
+            Self::TimeFormat => &["12 小时制", "24 小时制"],
             Self::IdleTimeStyle => &[
                 "XX月XX日 XX:XX",
                 "XX月XX日 XX:XX:XX",
@@ -275,7 +275,7 @@ impl DropdownKind {
             ],
             Self::PrayerExpandMode => &["可展开", "仅翻页", "不交互"],
             Self::PrayerDisplayMode => &["礼拜时间", "剩余时间", "交替显示"],
-            Self::PrayerAlertStyle => &["经典", "彗星边框", "光晕"],
+            Self::PrayerAlertStyle => &["经典", "彗星边框", "光晕", "小雨提醒"],
             Self::PrayerSound => &crate::clock::AlarmRingtone::NOTIFY_LABELS_ZH,
             Self::PrayerVolume => &["10%", "25%", "50%", "75%", "100%"],
             Self::WeatherProvider => &[
@@ -393,7 +393,7 @@ impl DropdownKind {
             },
             Self::SideIdleContent => usize::from(cfg.side_idle_content == SideIdleContent::Blank),
             Self::TimeFormat => {
-                if cfg.use_24h_time { 0 } else { 1 }
+                if cfg.use_24h_time { 1 } else { 0 }
             }
             Self::IdleTimeStyle => match cfg.idle_time_style {
                 IdleTimeStyle::MonthDayCn => 0,
@@ -694,9 +694,10 @@ impl DropdownKind {
                 }
             }
             Self::TimeFormat => {
-                let v = idx == 0;
+                let v = idx != 0;
                 if cfg.use_24h_time != v {
                     cfg.use_24h_time = v;
+                    crate::config::set_use_24h(v);
                     return true;
                 }
             }
@@ -1326,10 +1327,12 @@ pub enum ResetField {
     PrayerNamesEnglish,
     PrayerNotify,
     PrayerReminders,
+    TimeFormat,
     PrayerSound,
     PrayerRingtone,
     PrayerVolume,
     PrayerAlertStyle,
+    PrayerPhraseEnglish,
     PrayerDisplayMode,
 }
 
@@ -1445,10 +1448,12 @@ impl ResetField {
                 cfg.prayer_reminders != def.prayer_reminders
                     || cfg.prayer_silent_reminders != def.prayer_silent_reminders
             }
+            Self::TimeFormat => cfg.use_24h_time != def.use_24h_time,
             Self::PrayerSound => cfg.prayer_sound != def.prayer_sound,
             Self::PrayerRingtone => cfg.prayer_ringtone != def.prayer_ringtone,
             Self::PrayerVolume => cfg.prayer_volume_percent != def.prayer_volume_percent,
             Self::PrayerAlertStyle => cfg.prayer_alert_style != def.prayer_alert_style,
+            Self::PrayerPhraseEnglish => cfg.prayer_phrase_english != def.prayer_phrase_english,
             Self::PrayerDisplayMode => cfg.prayer_display_mode != def.prayer_display_mode,
             Self::ExpandTrigger => {
                 cfg.expand_trigger != def.expand_trigger || cfg.expand_delay_ms != def.expand_delay_ms
@@ -1706,10 +1711,15 @@ impl ResetField {
                 cfg.prayer_reminders = def.prayer_reminders.clone();
                 cfg.prayer_silent_reminders = def.prayer_silent_reminders.clone();
             }
+            Self::TimeFormat => {
+                cfg.use_24h_time = def.use_24h_time;
+                crate::config::set_use_24h(def.use_24h_time);
+            }
             Self::PrayerSound => cfg.prayer_sound = def.prayer_sound,
             Self::PrayerRingtone => cfg.prayer_ringtone = def.prayer_ringtone,
             Self::PrayerVolume => cfg.prayer_volume_percent = def.prayer_volume_percent,
             Self::PrayerAlertStyle => cfg.prayer_alert_style = def.prayer_alert_style,
+            Self::PrayerPhraseEnglish => cfg.prayer_phrase_english = def.prayer_phrase_english,
             Self::PrayerDisplayMode => cfg.prayer_display_mode = def.prayer_display_mode,
             Self::ExpandTrigger => {
                 cfg.expand_trigger = def.expand_trigger;
@@ -1974,6 +1984,7 @@ pub enum ControlId {
     TogglePrayerSound,
     TogglePrayerReminder(usize),
     TogglePrayerReminderSound(usize),
+    TogglePrayerPhraseEnglish,
     BtnPrayerTest,
     SearchSiteDelete(usize),
     SearchSiteEdit(usize),
@@ -3860,6 +3871,10 @@ impl SettingsWindow {
                 }
                 SettingsAction::ConfigChanged
             }
+            ControlId::TogglePrayerPhraseEnglish => {
+                cfg.prayer_phrase_english = !cfg.prayer_phrase_english;
+                SettingsAction::ConfigChanged
+            }
             ControlId::TogglePrayerReminderSound(i) => {
                 if let Some(&mins) = crate::prayer::REMINDER_PRESETS.get(i) {
                     if let Some(pos) = cfg.prayer_silent_reminders.iter().position(|&m| m == mins) {
@@ -5228,7 +5243,7 @@ impl SettingsWindow {
         );
         let row_h = 46.0;
         let is_game_mode = cfg.fullscreen_behavior == FullscreenBehavior::GameMode;
-        let main_rows = if is_game_mode { 7.0 } else { 6.0 };
+        let main_rows = if is_game_mode { 8.0 } else { 7.0 };
         let toast_rows = if !cfg.toast_enabled {
             1.0
         } else if cfg.toast_sound == ToastSound::Mute {
@@ -5361,6 +5376,21 @@ impl SettingsWindow {
             DropdownKind::Language,
             DropdownKind::Language.options()[DropdownKind::Language.selected_index(cfg)],
             Some(ResetField::Language),
+            None,
+            cfg,
+            theme,
+        );
+        cur_row += 1.0;
+
+        let time_row = Rect { x: card.x, y: card.y + row_h * cur_row, w: card.w, h: row_h };
+        self.draw_dropdown_row(
+            time_row,
+            IconKind::Delay,
+            "时间格式",
+            "灵动岛、时钟、日历与提醒都用这个制式（12 小时制不显示上午下午）",
+            DropdownKind::TimeFormat,
+            DropdownKind::TimeFormat.options()[DropdownKind::TimeFormat.selected_index(cfg)],
+            Some(ResetField::TimeFormat),
             None,
             cfg,
             theme,
@@ -9941,7 +9971,8 @@ impl SettingsWindow {
         y += g2.h + 12.0;
 
         // --- reminders
-        let g3 = Rect { x: cx, y, w: cw, h: row_h * 2.0 };
+        let xiaoyu_style = cfg.prayer_alert_style == crate::prayer::PrayerAlertStyle::Xiaoyu;
+        let g3 = Rect { x: cx, y, w: cw, h: row_h * if xiaoyu_style { 3.0 } else { 2.0 } };
         draw_card(&self.dc, g3, theme);
         let r6 = Rect { x: cx, y: g3.y, w: cw, h: row_h };
         draw_setting_row_header(
@@ -9980,6 +10011,32 @@ impl SettingsWindow {
             cfg,
             theme,
         );
+
+        if xiaoyu_style {
+            let r8 = Rect { x: cx, y: g3.y + row_h * 2.0, w: cw, h: row_h };
+            draw_setting_row_header(
+                &self.dc,
+                &mut self.svg,
+                r8,
+                IconKind::Globe,
+                "小雨台词用英文",
+                "关闭时小雨用埃及阿拉伯语说提醒",
+                theme,
+                &self.fmt_row_title,
+                &self.fmt_row_sub,
+                88.0,
+            );
+            let tg8 = Rect { x: r8.x + r8.w - 78.0, y: r8.y + (row_h - 20.0) * 0.5, w: 38.0, h: 20.0 };
+            clip_zone(&mut self.zones, ControlId::TogglePrayerPhraseEnglish, tg8);
+            draw_toggle(
+                &self.dc,
+                tg8,
+                cfg.prayer_phrase_english,
+                self.hovered == Some(ControlId::TogglePrayerPhraseEnglish),
+                theme,
+            );
+            self.push_reset_btn_clipped(r8, ResetField::PrayerPhraseEnglish, cfg, theme, clip_top);
+        }
         y += g3.h + 12.0;
 
         if cfg.prayer_notify {
@@ -12349,7 +12406,7 @@ mod tests {
     fn idle_datetime_dropdown_and_reset_work_independently() {
         let mut cfg = AppConfig::default();
         assert_eq!(cfg.idle_time_style, IdleTimeStyle::MonthDayCn);
-        assert!(cfg.use_24h_time);
+        assert!(!cfg.use_24h_time);
 
         let style_dd = DropdownKind::IdleTimeStyle;
         assert_eq!(style_dd.options().len(), 8);
@@ -12376,17 +12433,17 @@ mod tests {
         assert!(!style_dd.apply_index(8, &mut cfg));
 
         assert!(DropdownKind::TimeFormat.apply_index(1, &mut cfg));
-        assert!(!cfg.use_24h_time);
+        assert!(cfg.use_24h_time);
 
         let saved: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(saved.idle_time_style, IdleTimeStyle::TimeSecondsOnly);
-        assert!(!saved.use_24h_time);
+        assert!(saved.use_24h_time);
 
         assert!(!ResetField::IdleContent.is_modified(&cfg));
         assert!(ResetField::IdleDateTime.is_modified(&cfg));
         assert!(ResetField::IdleDateTime.reset(&mut cfg));
         assert_eq!(cfg.idle_time_style, IdleTimeStyle::MonthDayCn);
-        assert!(cfg.use_24h_time);
+        assert!(!cfg.use_24h_time);
     }
 
     #[test]

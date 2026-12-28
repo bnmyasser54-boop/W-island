@@ -540,6 +540,10 @@ pub struct IslandWindow {
     audio_output_hint: Option<LyricHint>,
     prayer_alerts: crate::prayer::PrayerAlerts,
     prayer_alert_minute: i64,
+    /// While set, Xiaoyu stays on stage for the prayer reminder she is saying.
+    prayer_xiaoyu_until: Option<Instant>,
+    /// Whether a media session is on (so the reminder falls back to a card).
+    media_session_active: bool,
     toast_force_comet: bool,
     lyric_probe: std::sync::Arc<std::sync::Mutex<Vec<crate::lyrics::LyricSourceProbe>>>,
     lyric_probe_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -950,6 +954,8 @@ impl IslandWindow {
                 audio_output_hint: None,
                 prayer_alerts: crate::prayer::PrayerAlerts::default(),
                 prayer_alert_minute: -1,
+                prayer_xiaoyu_until: None,
+                media_session_active: false,
                 toast_force_comet: false,
                 lyric_probe: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 lyric_probe_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1124,6 +1130,37 @@ impl IslandWindow {
         let Some(alert) = alert else {
             return;
         };
+        let reminder_silent = alert.minutes_before > 0
+            && cfg.prayer_silent_reminders.contains(&alert.minutes_before);
+        // Xiaoyu mode: she says the line herself instead of a card. With media
+        // on screen she has no stage, so the card still carries the reminder.
+        if cfg.prayer_alert_style == crate::prayer::PrayerAlertStyle::Xiaoyu
+            && !self.media_session_active
+        {
+            let salt = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() / 60)
+                .unwrap_or(0);
+            let line = crate::prayer_phrase::reminder_line(
+                cfg.prayer_phrase_english,
+                alert.row,
+                alert.at_time,
+                alert.minutes_before,
+                salt,
+            );
+            self.xiaoyu.announce(line.text, line.expr);
+            self.prayer_xiaoyu_until = Some(Instant::now() + Duration::from_secs(10));
+            if cfg.prayer_sound && !reminder_silent {
+                crate::alarm_audio::play_alarm_sound(
+                    cfg.prayer_ringtone,
+                    "",
+                    cfg.prayer_volume_percent,
+                    false,
+                );
+            }
+            self.dirty = true;
+            return;
+        }
         let name = crate::prayer::row_name(alert.row, cfg.prayer_names_english);
         // The reminder speaks the same language as the prayer names: with the
         // Arabic names the whole card is Arabic, name, app and sentence.
@@ -1152,7 +1189,7 @@ impl IslandWindow {
             .unwrap_or(3);
         let now_label = unsafe {
             let st = windows::Win32::System::SystemInformation::GetLocalTime();
-            format!("{:02}:{:02}", st.wHour, st.wMinute)
+            crate::config::fmt_clock(cfg.use_24h_time, st.wHour as u32, st.wMinute as u32)
         };
         self.show_toast(ToastNotification {
             id,
@@ -1172,8 +1209,6 @@ impl IslandWindow {
         }
         // Each early reminder carries its own sound switch; the prayer's own
         // time always follows the master switch.
-        let reminder_silent = alert.minutes_before > 0
-            && cfg.prayer_silent_reminders.contains(&alert.minutes_before);
         if cfg.prayer_sound && !reminder_silent {
             crate::alarm_audio::play_alarm_sound(
                 cfg.prayer_ringtone,
@@ -1221,7 +1256,7 @@ impl IslandWindow {
                 app_name: "时钟计时".to_string(),
                 title,
                 body: detail,
-                time_label: format!("{:02}:{:02}", ck.local_hour, ck.local_minute),
+                time_label: crate::config::fmt_clock(cfg.use_24h_time, ck.local_hour as u32, ck.local_minute as u32),
                 avatar: None,
                 avatar_circle: false,
                 app_icon: None,
@@ -4539,13 +4574,17 @@ impl IslandWindow {
             let _ = self.renderer.measure_compact_title_width(gpu, &media.title);
         }
         let was_xiaoyu_visible = self.xiaoyu.is_visible();
+        if self.prayer_xiaoyu_until.is_some_and(|t| Instant::now() >= t) {
+            self.prayer_xiaoyu_until = None;
+        }
+        let prayer_xiaoyu = self.prayer_xiaoyu_until.is_some();
         if media.has_session || self.active_toast.is_some() {
             if self.xiaoyu.is_visible() {
                 self.xiaoyu.hide_immediately();
                 self.renderer.release_xiaoyu_resources();
                 self.dirty = true;
             }
-        } else if cfg.shows_xiaoyu() {
+        } else if cfg.shows_xiaoyu() || prayer_xiaoyu {
             if !self.xiaoyu.is_visible() || self.xiaoyu.is_exiting() {
                 self.xiaoyu.start_enter(XIAOYU_COMPACT_REST_W);
                 self.dirty = true;
@@ -4727,6 +4766,7 @@ impl IslandWindow {
         }
         self.dispatch_due_calendar_reminders(cfg);
         self.dispatch_due_clock_alerts(cfg);
+        self.media_session_active = media.has_session;
         self.dispatch_due_prayer_alerts(cfg);
         let standalone_widgets = widgets_visible
             && !media.has_session
