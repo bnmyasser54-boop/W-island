@@ -1159,10 +1159,6 @@ pub struct IslandRenderer {
     search_icon_prev_bitmap: Option<ID2D1Bitmap1>,
     search_icon_prev_glyph: bool,
     search_icon_since: Instant,
-    // Strip-icon morph when the search bar opens (glyph flies left
-    // and morphs into the engine icon).
-    search_open_morph_since: Option<Instant>,
-    search_open_morph_from_dx: f32,
     // Hint word ("search"/"open") transition
     search_hint_key: String,
     search_hint_prev: String,
@@ -1401,8 +1397,6 @@ impl IslandRenderer {
             search_icon_prev_bitmap: None,
             search_icon_prev_glyph: true,
             search_icon_since: Instant::now(),
-            search_open_morph_since: None,
-            search_open_morph_from_dx: 0.0,
             search_hint_key: String::new(),
             search_hint_prev: String::new(),
             search_hint_since: Instant::now(),
@@ -1779,45 +1773,41 @@ impl IslandRenderer {
             self.search_icon_prev_glyph = prev_snapshot_glyph;
             self.search_icon_since = Instant::now();
         }
-        // --- Strip-icon morph on open: the collapsed strip's search
-        // glyph flies far left and morphs into the engine icon. ---
-        if self.search_open_morph_since.is_none() {
-            self.search_open_morph_since = Some(Instant::now());
-            self.search_open_morph_from_dx = (pill.w - 48.0).clamp(48.0, 280.0);
-        }
+        // Icon swap: calm in-place crossfade. The outgoing icon softly
+        // blurs/scales down while fading; the incoming one un-blurs and
+        // settles in — no travel, which suits a tiny 20px icon.
         let allow_blur = !cfg.performance_mode;
-        let morph_dur = 0.9 / speed;
-        let morph_t = (self
-            .search_open_morph_since
-            .unwrap()
-            .elapsed()
-            .as_secs_f32()
-            / morph_dur)
-            .clamp(0.0, 1.0);
-        if morph_t < 1.0 {
-            let ease = 1.0 - (1.0 - morph_t).powi(3);
-            let dx_glyph = self.search_open_morph_from_dx * (1.0 - ease);
-            let arc = -5.0 * (morph_t * std::f32::consts::PI).sin();
-            let glyph_alpha = 1.0 - smoothstep(0.45, 0.92, morph_t);
+        let trans_dur = 0.34 / speed;
+        let t = (self.search_icon_since.elapsed().as_secs_f32() / trans_dur).clamp(0.0, 1.0);
+        let has_prev = !self.search_icon_prev_key.is_empty() && t < 1.0;
+        if has_prev {
+            let out_t = smoothstep(0.0, 0.75, t);
+            let out_sigma = if allow_blur { 1.5 * smoothstep(0.1, 0.9, t) } else { 0.0 };
+            let prev_bmp_owned = if self.search_icon_prev_glyph {
+                None
+            } else {
+                self.search_icon_prev_bitmap.clone()
+            };
             self.draw_search_icon_layer(
                 dc,
                 icon_center,
                 icon_size,
                 is_dark,
-                None,
-                glyph_alpha,
-                dx_glyph,
-                arc,
-                1.0 + 0.18 * (1.0 - morph_t),
+                prev_bmp_owned.as_ref(),
+                1.0 - out_t,
                 0.0,
+                0.0,
+                1.0 - 0.08 * out_t,
+                out_sigma,
             );
-            let in_alpha = smoothstep(0.22, 0.72, morph_t);
+        }
+        {
+            let in_t = smoothstep(0.12, 0.88, t);
             let in_sigma = if allow_blur {
-                2.6 * (1.0 - smoothstep(0.15, 0.9, morph_t))
+                1.5 * (1.0 - smoothstep(0.1, 0.8, t))
             } else {
                 0.0
             };
-            let in_scale = 0.84 + 0.16 * ease;
             let bmp_ref = cur_bmp.as_ref();
             self.draw_search_icon_layer(
                 dc,
@@ -1825,78 +1815,12 @@ impl IslandRenderer {
                 icon_size,
                 is_dark,
                 bmp_ref,
-                in_alpha,
-                dx_glyph * 0.45,
-                arc * 0.6,
-                in_scale,
-                in_sigma,
+                if has_prev { 0.25 + 0.75 * in_t } else { 1.0 },
+                0.0,
+                0.0,
+                0.92 + 0.08 * in_t,
+                if has_prev { in_sigma } else { 0.0 },
             );
-            // Keep identity state synced so no second transition fires
-            // when the morph ends.
-            self.search_icon_key = cur_key.clone();
-            self.search_icon_prev_key.clear();
-            self.search_icon_prev_bitmap = None;
-            self.search_icon_prev_glyph = true;
-        } else {
-            let trans_dur = 0.55 / speed;
-            let t =
-                (self.search_icon_since.elapsed().as_secs_f32() / trans_dur).clamp(0.0, 1.0);
-            let has_prev = !self.search_icon_prev_key.is_empty() && t < 1.0;
-            if has_prev {
-                // Outgoing: rises, shrinks, blurs and fades (lyric-style).
-                let out_ease = 1.0 - (-6.0 * (t * trans_dur)).exp();
-                let out_alpha = 1.0 - smoothstep(0.0, 0.55, t);
-                let out_sigma = if allow_blur {
-                    3.4 * smoothstep(0.05, 0.8, t)
-                } else {
-                    0.0
-                };
-                let prev_bmp_owned = if self.search_icon_prev_glyph {
-                    None
-                } else {
-                    self.search_icon_prev_bitmap.clone()
-                };
-                self.draw_search_icon_layer(
-                    dc,
-                    icon_center,
-                    icon_size,
-                    is_dark,
-                    prev_bmp_owned.as_ref(),
-                    out_alpha,
-                    0.0,
-                    -10.0 * out_ease,
-                    1.0 - 0.25 * out_ease,
-                    out_sigma,
-                );
-            }
-            {
-                // Incoming: slides in from below-right, un-blurs, grows
-                // with a slight settle overshoot.
-                let in_t = smoothstep(0.06, 0.85, t);
-                let in_alpha = smoothstep(0.05, 0.45, t);
-                let from_y = 8.0 * (1.0 - in_t);
-                let from_x = 10.0 * (1.0 - t * t);
-                let scale =
-                    0.82 + 0.18 * in_t + 0.035 * (std::f32::consts::PI * in_t).sin();
-                let in_sigma = if allow_blur {
-                    3.4 * (1.0 - smoothstep(0.0, 0.65, t))
-                } else {
-                    0.0
-                };
-                let bmp_ref = cur_bmp.as_ref();
-                self.draw_search_icon_layer(
-                    dc,
-                    icon_center,
-                    icon_size,
-                    is_dark,
-                    bmp_ref,
-                    if has_prev || t < 1.0 { in_alpha } else { 1.0 },
-                    from_x,
-                    from_y,
-                    scale,
-                    in_sigma,
-                );
-            }
         }
 
         // --- Text ---
@@ -3704,9 +3628,7 @@ impl IslandRenderer {
             if let Some(frame) = search {
                 renderer.draw_search_bar(dc, cfg, pill, frame);
                 return;
-            } else if renderer.search_open_morph_since.is_some() {
-                renderer.search_open_morph_since = None;
-            }
+}
             if let Some(ref header) = side_header {
                 renderer.draw_side_media_header(
                     dc,
