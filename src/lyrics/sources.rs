@@ -296,6 +296,13 @@ api_structs! {
     struct KuwoLyricData<'a> { #[serde(borrow)] lrclist: LossyVec<KuwoLyricRow<'a>>, songinfo: LossyObj<KuwoSongInfo> }
     struct KuwoLyricRow<'a> { time: OptF64, #[serde(borrow, rename = "lineLyric")] line_lyric: OptStr<'a> }
     struct KuwoSongInfo { duration: OptF64 }
+    struct UnisonResp<'a> { success: bool, #[serde(borrow)] data: LossyObj<UnisonData<'a>> }
+    struct UnisonData<'a> {
+        #[serde(borrow)] format: OptStr<'a>, #[serde(borrow)] lyrics: OptStr<'a>,
+        #[serde(borrow, rename = "syncType")] sync_type: OptStr<'a>,
+        #[serde(borrow)] song: OptStr<'a>, #[serde(borrow)] artist: OptStr<'a>,
+        #[serde(borrow)] album: OptStr<'a>, #[serde(borrow)] language: OptStr<'a>,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -323,6 +330,7 @@ pub fn fetch_from_source(
         LyricSource::LrcLib => fetch_lrclib(query, cancel, deadline),
         LyricSource::Kugou => fetch_kugou(query, cancel, deadline),
         LyricSource::Kuwo => fetch_kuwo(query, cancel, deadline),
+        LyricSource::Unison => fetch_unison(query, cancel, deadline),
     }
 }
 
@@ -954,6 +962,86 @@ fn query_lrclib_path(path: &str, query: &TrackQuery, cancel: &AtomicBool, deadli
         }
     }
     best
+}
+
+/// Unison (unison.betterlyrics.org): the community-synced database Better
+/// Lyrics reads from. Plain GET, no key — looked up by song + artist since a
+/// desktop media session has no video id. TTML answers carry syllable timing.
+fn fetch_unison(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Option<SourceMatch> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if !query.clean_title.is_empty() && !query.clean_artist.is_empty() {
+        pairs.push((query.clean_title.clone(), query.clean_artist.clone()));
+    }
+    for (title, artist) in &query.alt_pairs {
+        if !title.is_empty() && !artist.is_empty() {
+            pairs.push((title.clone(), artist.clone()));
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+
+    let mut tried: HashSet<String> = HashSet::new();
+    for (title, artist) in pairs.into_iter().take(3) {
+        if is_expired(cancel, deadline) {
+            break;
+        }
+        let key = format!("{}\u{1}{}", title.to_lowercase(), artist.to_lowercase());
+        if !tried.insert(key) {
+            continue;
+        }
+        let mut path = format!(
+            "/lyrics?song={}&artist={}",
+            url_encode(&title),
+            url_encode(&artist)
+        );
+        if query.duration_secs > 1.0 {
+            path.push_str(&format!("&duration={}", query.duration_secs.round() as i64));
+        }
+        let Some((status, body)) = http_get("unison.betterlyrics.org", &path, "", cancel, deadline)
+        else {
+            continue;
+        };
+        if status != 200 {
+            continue;
+        }
+        let Some(resp) = parse_json::<UnisonResp>(&body) else { continue };
+        if !resp.success {
+            continue;
+        }
+        let Some(data) = resp.data.0 else { continue };
+        let raw = data.lyrics.as_deref().unwrap_or("");
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let format = data.format.as_deref().unwrap_or("").to_ascii_lowercase();
+        let lines = match format.as_str() {
+            "ttml" => crate::lyrics::lrc::parse_ttml_lyrics(raw),
+            "lrc" => parse_lrc(raw),
+            _ => Vec::new(),
+        };
+        if lines.is_empty() {
+            continue;
+        }
+        let meta = CandidateMeta {
+            title: data.song.as_deref().unwrap_or(&title).to_string(),
+            artist: data.artist.as_deref().unwrap_or(&artist).to_string(),
+            album: data.album.as_deref().unwrap_or("").to_string(),
+            duration_secs: Some(query.duration_secs).filter(|d| *d > 1.0),
+        };
+        let Some(meta_score) = score_candidate(query, &meta) else { continue };
+        if let Some(matched) = finish_match_lines(
+            LyricSource::Unison,
+            meta_score,
+            lines,
+            meta.duration_secs,
+            meta.title.clone(),
+            meta.artist.clone(),
+        ) {
+            return Some(matched);
+        }
+    }
+    None
 }
 
 fn fetch_kugou(query: &TrackQuery, cancel: &AtomicBool, deadline: Instant) -> Option<SourceMatch> {

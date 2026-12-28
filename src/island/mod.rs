@@ -4509,7 +4509,11 @@ impl IslandWindow {
         } else if matches!(self.expanded_target, crate::widgets::ExpandedTarget::Widget(_)) {
             (cfg.expanded_width, 142.0, 28.0)
         } else if media.has_session {
-            (cfg.expanded_width, 142.0, 28.0)
+            let w = cfg
+                .media_expanded_width
+                .clamp(240.0, (mon_w_dip - 32.0).max(240.0));
+            let h = cfg.media_expanded_height.clamp(100.0, 500.0);
+            (w, h, 28.0)
         } else if self.xiaoyu.is_visible() {
             let headline = Self::xiaoyu_headline(&self.xiaoyu);
             let subline = current_xiaoyu_subline(cfg.use_24h_time);

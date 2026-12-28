@@ -800,7 +800,12 @@ pub fn fetch_auto_concurrent(
     let primary_deadline = (start + AUTO_PRIMARY_TIMEOUT).min(hard_deadline);
 
     let primary_results = fetch_sources_batch(
-        &[LyricSource::QqMusic, LyricSource::Netease, LyricSource::LrcLib],
+        &[
+            LyricSource::QqMusic,
+            LyricSource::Netease,
+            LyricSource::LrcLib,
+            LyricSource::Unison,
+        ],
         query,
         want_wbw,
         parent_cancel,

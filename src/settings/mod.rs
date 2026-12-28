@@ -242,7 +242,7 @@ impl DropdownKind {
                 "文件中转站",
             ],
             Self::LyricSourceMode => &["自动选择", "手动选择"],
-            Self::LyricManualSource => &["QQ 音乐", "网易云音乐", "LRCLIB", "酷狗音乐", "酷我音乐"],
+            Self::LyricManualSource => &["QQ 音乐", "网易云音乐", "LRCLIB", "酷狗音乐", "酷我音乐", "Unison"],
             Self::LyricTransition => &[
                 "向上滑入滑出 + 模糊",
                 "向上位移滑入滑出",
@@ -416,6 +416,7 @@ impl DropdownKind {
                 LyricSource::LrcLib => 2,
                 LyricSource::Kugou => 3,
                 LyricSource::Kuwo => 4,
+                LyricSource::Unison => 5,
             },
             Self::LyricTransition => match cfg.effective_lyric_transition() {
                 LyricTransition::SlideBlur => 0,
@@ -715,6 +716,7 @@ impl DropdownKind {
                     2 => LyricSource::LrcLib,
                     3 => LyricSource::Kugou,
                     4 => LyricSource::Kuwo,
+                    5 => LyricSource::Unison,
                     _ => LyricSource::QqMusic,
                 };
                 if cfg.lyrics_manual_source != v {
@@ -1099,6 +1101,8 @@ pub enum ResetField {
     TopOffset,
     BottomOffset,
     ExpandedWidth,
+    MediaExpandedWidth,
+    MediaExpandedHeight,
     SpringStiffness,
     SpringBounce,
     ResourceWidgetEnabled,
@@ -1272,6 +1276,8 @@ impl ResetField {
             Self::TopOffset => (cfg.top_offset - def.top_offset).abs() > 0.1,
             Self::BottomOffset => (cfg.bottom_offset - def.bottom_offset).abs() > 0.1,
             Self::ExpandedWidth => (cfg.expanded_width - def.expanded_width).abs() > 0.1,
+            Self::MediaExpandedWidth => (cfg.media_expanded_width - def.media_expanded_width).abs() > 0.1,
+            Self::MediaExpandedHeight => (cfg.media_expanded_height - def.media_expanded_height).abs() > 0.1,
             Self::SpringStiffness => (cfg.spring_stiffness - def.spring_stiffness).abs() > 0.1,
             Self::SpringBounce => cfg.spring_bounce != def.spring_bounce,
             Self::ResourceWidgetEnabled => {
@@ -1509,6 +1515,8 @@ impl ResetField {
             Self::TopOffset => cfg.top_offset = def.top_offset,
             Self::BottomOffset => cfg.bottom_offset = def.bottom_offset,
             Self::ExpandedWidth => cfg.expanded_width = def.expanded_width,
+            Self::MediaExpandedWidth => cfg.media_expanded_width = def.media_expanded_width,
+            Self::MediaExpandedHeight => cfg.media_expanded_height = def.media_expanded_height,
             Self::SpringStiffness => cfg.spring_stiffness = def.spring_stiffness,
             Self::SpringBounce => cfg.spring_bounce = def.spring_bounce,
             Self::ResourceWidgetEnabled => {
@@ -1773,6 +1781,8 @@ pub enum ControlId {
     ResetParam(ResetField),
     SliderTopOffset,
     SliderExpandedWidth,
+    SliderMediaExpandedWidth,
+    SliderMediaExpandedHeight,
     SliderStiffness,
     SliderBounce,
     BtnOpenRepo,
@@ -3020,6 +3030,8 @@ impl SettingsWindow {
             | ControlId::SliderLiquidGlassMagnify
             | ControlId::SliderTopOffset
             | ControlId::SliderExpandedWidth
+            | ControlId::SliderMediaExpandedWidth
+            | ControlId::SliderMediaExpandedHeight
             | ControlId::SliderStiffness
             | ControlId::SliderBounce
             | ControlId::SliderSearchAnimSpeed
@@ -5834,7 +5846,7 @@ impl SettingsWindow {
         let width_row = if side { 1.0 } else { 2.0 };
         let card_mon_h = row_h;
         let card1_h = row_h * 4.0;
-        let card2_h = row_h * (width_row + 3.0);
+        let card2_h = row_h * (width_row + 5.0);
         let card3_h = row_h * 3.0;
 
         let view_top = 52.0;
@@ -6117,6 +6129,56 @@ impl SettingsWindow {
             theme, &self.fmt_badge,
         );
         self.push_reset_btn_clipped(g5, ResetField::SpringBounce, cfg, theme, view_top);
+
+        let g6 = Rect {
+            x: card2.x,
+            y: card2.y + row_h * (width_row + 3.0),
+            w: card2.w,
+            h: row_h,
+        };
+        draw_setting_row_header(
+            &self.dc, &mut self.svg, g6, IconKind::PanelWidth,
+            "媒体卡片宽度",
+            "展开后的媒体播放卡片有多宽",
+            theme, &self.fmt_row_title, &self.fmt_row_sub, 232.0,
+        );
+        let s7 = Rect { x: g6.x + g6.w - 226.0, y: g6.y + 12.0, w: 128.0, h: 24.0 };
+        push_zone_clipped(&mut self.zones, ControlId::SliderMediaExpandedWidth, s7);
+        draw_slider(
+            &self.dc, s7,
+            (cfg.media_expanded_width - crate::config::MEDIA_EXPANDED_WIDTH_MIN)
+                / (crate::config::MEDIA_EXPANDED_WIDTH_MAX - crate::config::MEDIA_EXPANDED_WIDTH_MIN),
+            &format!("{:.0} px", cfg.media_expanded_width),
+            self.hovered == Some(ControlId::SliderMediaExpandedWidth),
+            self.dragging_slider == Some(ControlId::SliderMediaExpandedWidth),
+            theme, &self.fmt_badge,
+        );
+        self.push_reset_btn_clipped(g6, ResetField::MediaExpandedWidth, cfg, theme, view_top);
+
+        let g7 = Rect {
+            x: card2.x,
+            y: card2.y + row_h * (width_row + 4.0),
+            w: card2.w,
+            h: row_h,
+        };
+        draw_setting_row_header(
+            &self.dc, &mut self.svg, g7, IconKind::Layout,
+            "媒体卡片高度",
+            "展开后的媒体播放卡片有多高",
+            theme, &self.fmt_row_title, &self.fmt_row_sub, 232.0,
+        );
+        let s8 = Rect { x: g7.x + g7.w - 226.0, y: g7.y + 12.0, w: 128.0, h: 24.0 };
+        push_zone_clipped(&mut self.zones, ControlId::SliderMediaExpandedHeight, s8);
+        draw_slider(
+            &self.dc, s8,
+            (cfg.media_expanded_height - crate::config::MEDIA_EXPANDED_HEIGHT_MIN)
+                / (crate::config::MEDIA_EXPANDED_HEIGHT_MAX - crate::config::MEDIA_EXPANDED_HEIGHT_MIN),
+            &format!("{:.0} px", cfg.media_expanded_height),
+            self.hovered == Some(ControlId::SliderMediaExpandedHeight),
+            self.dragging_slider == Some(ControlId::SliderMediaExpandedHeight),
+            theme, &self.fmt_badge,
+        );
+        self.push_reset_btn_clipped(g7, ResetField::MediaExpandedHeight, cfg, theme, view_top);
 
         let card3 = Rect { x: cx, y: card2.y + card2.h + 10.0, w: cw, h: card3_h };
         draw_card(&self.dc, card3, theme);
@@ -10824,6 +10886,22 @@ fn apply_slider_ratio(id: ControlId, ratio: f32, cfg: &mut AppConfig) -> bool {
             let v = (280.0 + r * 80.0).round();
             if (cfg.expanded_width - v).abs() > 0.1 {
                 cfg.expanded_width = v;
+                return true;
+            }
+        }
+        ControlId::SliderMediaExpandedWidth => {
+            let span = crate::config::MEDIA_EXPANDED_WIDTH_MAX - crate::config::MEDIA_EXPANDED_WIDTH_MIN;
+            let v = (crate::config::MEDIA_EXPANDED_WIDTH_MIN + r * span).round();
+            if (cfg.media_expanded_width - v).abs() > 0.1 {
+                cfg.media_expanded_width = v;
+                return true;
+            }
+        }
+        ControlId::SliderMediaExpandedHeight => {
+            let span = crate::config::MEDIA_EXPANDED_HEIGHT_MAX - crate::config::MEDIA_EXPANDED_HEIGHT_MIN;
+            let v = (crate::config::MEDIA_EXPANDED_HEIGHT_MIN + r * span).round();
+            if (cfg.media_expanded_height - v).abs() > 0.1 {
+                cfg.media_expanded_height = v;
                 return true;
             }
         }

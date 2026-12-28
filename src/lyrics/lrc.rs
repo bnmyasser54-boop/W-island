@@ -605,9 +605,222 @@ fn parse_word_tuple(s: &str, open_idx: usize, expect_third: bool) -> Option<(u64
     Some((start_ms, dur_ms, open_idx + 1 + rel_close))
 }
 
+// ---------------------------------------------------------------------------
+// TTML (Apple Music / Better Lyrics / Unison rich-sync) → timed lines
+// ---------------------------------------------------------------------------
+
+fn ttml_time_secs(raw: &str) -> Option<f64> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Some(ms) = t.strip_suffix("ms") {
+        return ms.trim().parse::<f64>().ok().map(|v| v / 1000.0);
+    }
+    if let Some(s) = t.strip_suffix('s') {
+        return s.trim().parse::<f64>().ok();
+    }
+    if let Some(m) = t.strip_suffix('m') {
+        return m.trim().parse::<f64>().ok().map(|v| v * 60.0);
+    }
+    if let Some(h) = t.strip_suffix('h') {
+        return h.trim().parse::<f64>().ok().map(|v| v * 3600.0);
+    }
+    let parts: Vec<&str> = t.split(':').collect();
+    let num = |p: &str| p.trim().parse::<f64>().ok();
+    match parts.len() {
+        1 => num(parts[0]),
+        2 => Some(num(parts[0])? * 60.0 + num(parts[1])?),
+        3 => Some(num(parts[0])? * 3600.0 + num(parts[1])? * 60.0 + num(parts[2])?),
+        _ => None,
+    }
+}
+
+fn ttml_attr(tag: &str, name: &str) -> Option<String> {
+    let mut from = 0usize;
+    while let Some(pos) = tag[from..].find(name) {
+        let at = from + pos;
+        from = at + name.len();
+        let before_ok = tag[..at]
+            .chars()
+            .last()
+            .is_none_or(|c| c.is_whitespace() || c == '<');
+        if !before_ok {
+            continue;
+        }
+        let rest = tag[from..].trim_start();
+        let Some(after_eq) = rest.strip_prefix('=') else { continue };
+        let after_eq = after_eq.trim_start();
+        let quote = after_eq.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            continue;
+        }
+        let val = &after_eq[1..];
+        let end = val.find(quote)?;
+        return Some(decode_xml_entities(&val[..end]));
+    }
+    None
+}
+
+fn decode_xml_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+/// Find the next `<name ...>` tag from `from`; returns (tag start, index after `>`).
+fn find_ttml_tag(raw: &str, from: usize, name: &str) -> Option<(usize, usize)> {
+    let needle = format!("<{name}");
+    let mut i = from;
+    while let Some(rel) = raw[i..].find(&needle) {
+        let start = i + rel;
+        let after = start + needle.len();
+        let next_char = raw[after..].chars().next()?;
+        if next_char == '>' || next_char.is_whitespace() {
+            let end = after + raw[after..].find('>')? + 1;
+            return Some((start, end));
+        }
+        i = after;
+    }
+    None
+}
+
+fn push_ttml_text(text: &mut String, utf16_cursor: &mut usize, chunk: &str) -> bool {
+    let decoded = decode_xml_entities(chunk);
+    if decoded.is_empty() {
+        return false;
+    }
+    text.push_str(&decoded);
+    *utf16_cursor += decoded.encode_utf16().count();
+    !decoded.trim().is_empty()
+}
+
+/// Parse TTML lyrics: `<p begin="…" end="…">` lines, optionally holding
+/// `<span begin="…" end="…">` syllable timings. Enough of TTML for the
+/// Apple Music / Better Lyrics / Unison files.
+pub fn parse_ttml_lyrics(raw: &str) -> Vec<LyricLine> {
+    let mut out: Vec<LyricLine> = Vec::new();
+    let mut i = 0usize;
+    while let Some((tag_start, tag_end)) = find_ttml_tag(raw, i, "p") {
+        let tag = raw[tag_start..tag_end].to_string();
+        let self_closing = tag.trim_end().ends_with("/>");
+        let (inner, next) = if self_closing {
+            ("", tag_end)
+        } else {
+            match raw[tag_end..].find("</p>") {
+                Some(rel) => (&raw[tag_end..tag_end + rel], tag_end + rel + 4),
+                None => break,
+            }
+        };
+        i = next;
+        let Some(begin) = ttml_attr(&tag, "begin").and_then(|v| ttml_time_secs(&v)) else {
+            continue;
+        };
+
+        let mut text = String::new();
+        let mut words: Vec<LyricWord> = Vec::new();
+        let mut utf16_cursor = 0usize;
+        let mut stack: Vec<(Option<f64>, Option<f64>, usize)> = Vec::new();
+        // Text outside a timed span means the line is only line-synced.
+        let mut untimed_text = false;
+        let mut j = 0usize;
+
+        while j < inner.len() {
+            let at = match inner[j..].find('<') {
+                Some(rel) => j + rel,
+                None => {
+                    let solid = push_ttml_text(&mut text, &mut utf16_cursor, &inner[j..]);
+                    if solid && (stack.is_empty() || stack.iter().any(|s| s.0.is_none())) {
+                        untimed_text = true;
+                    }
+                    break;
+                }
+            };
+            if at > j {
+                let solid = push_ttml_text(&mut text, &mut utf16_cursor, &inner[j..at]);
+                if solid && (stack.is_empty() || stack.iter().any(|s| s.0.is_none())) {
+                    untimed_text = true;
+                }
+            }
+            let Some(tend) = inner[at..].find('>').map(|r| at + r + 1) else { break };
+            let inner_tag = &inner[at..tend];
+            if inner_tag.starts_with("</") {
+                if inner_tag.starts_with("</span") {
+                    if let Some((b, e, start)) = stack.pop() {
+                        if let (Some(b), Some(e)) = (b, e) {
+                            if utf16_cursor > start {
+                                words.push(LyricWord {
+                                    start_secs: b,
+                                    end_secs: e.max(b + 0.02),
+                                    utf16_start: start,
+                                    utf16_end: utf16_cursor,
+                                });
+                            }
+                        }
+                    }
+                }
+            } else if inner_tag.starts_with("<span") && !inner_tag.ends_with("/>") {
+                let b = ttml_attr(inner_tag, "begin").and_then(|v| ttml_time_secs(&v));
+                let e = ttml_attr(inner_tag, "end").and_then(|v| ttml_time_secs(&v));
+                stack.push((b, e, utf16_cursor));
+            }
+            j = tend;
+        }
+
+        let line_start_ms = (begin.max(0.0) * 1000.0).round() as u64;
+        let words = if untimed_text { Vec::new() } else { words };
+        if let Some(line) = finalize_yrc_line(line_start_ms, text, words) {
+            out.push(line);
+        }
+    }
+    sort_and_dedup_yrc_lines(&mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_ttml_lines_and_syllables() {
+        assert_eq!(ttml_time_secs("00:00:12.500"), Some(12.5));
+        assert_eq!(ttml_time_secs("1:02.5"), Some(62.5));
+        assert_eq!(ttml_time_secs("12.5s"), Some(12.5));
+        assert_eq!(ttml_time_secs("500ms"), Some(0.5));
+
+        let raw = r#"<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="en">
+  <head><metadata><ttm:agent type="person" xml:id="v1"/></metadata></head>
+  <body>
+    <div>
+      <p begin="00:00:12.500" end="00:00:15.000" ttm:agent="v1"><span begin="00:00:12.500" end="00:00:12.800">Hello</span> <span begin="00:00:12.800" end="00:00:13.100">world</span></p>
+      <p begin="00:00:15.500" end="00:00:18.000">Just a plain line</p>
+      <p begin="00:00:19.000" end="00:00:21.000"><span begin="00:00:19.000" end="00:00:19.500">One</span><span begin="00:00:19.500" end="00:00:20.000">two</span></p>
+    </div>
+  </body>
+</tt>"#;
+        let lines = parse_ttml_lyrics(raw);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].text, "Hello world");
+        assert_eq!(lines[0].time_secs, 12.5);
+        assert_eq!(lines[0].words.len(), 2);
+        assert_eq!(lines[0].words[0].start_secs, 12.5);
+        assert_eq!(lines[0].words[0].end_secs, 12.8);
+        assert_eq!((lines[0].words[0].utf16_start, lines[0].words[0].utf16_end), (0, 5));
+        assert_eq!((lines[0].words[1].utf16_start, lines[0].words[1].utf16_end), (6, 11));
+        // A line without spans is line-synced only.
+        assert_eq!(lines[1].text, "Just a plain line");
+        assert_eq!(lines[1].time_secs, 15.5);
+        assert!(lines[1].words.is_empty());
+        assert_eq!(lines[2].words.len(), 2);
+        assert_eq!((lines[2].words[1].utf16_start, lines[2].words[1].utf16_end), (3, 6));
+    }
 
     #[test]
     fn parses_standard_and_multi_timestamp_lrc() {

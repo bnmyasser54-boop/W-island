@@ -1898,7 +1898,7 @@ pub fn auto_source_priority_bonus(source: LyricSource) -> i32 {
     match source {
         LyricSource::QqMusic => 4,
         LyricSource::Netease => 1,
-        LyricSource::LrcLib | LyricSource::Kugou | LyricSource::Kuwo => 0,
+        LyricSource::LrcLib | LyricSource::Kugou | LyricSource::Kuwo | LyricSource::Unison => 0,
     }
 }
 
@@ -1906,7 +1906,7 @@ pub fn source_tiebreak_rank(source: LyricSource) -> u8 {
     match source {
         LyricSource::QqMusic => 3,
         LyricSource::Netease => 2,
-        LyricSource::LrcLib => 1,
+        LyricSource::LrcLib | LyricSource::Unison => 1,
         LyricSource::Kugou | LyricSource::Kuwo => 0,
     }
 }

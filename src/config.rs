@@ -243,6 +243,7 @@ pub enum LyricSource {
     LrcLib,
     Kugou,
     Kuwo,
+    Unison,
 }
 
 impl LyricSource {
@@ -253,6 +254,7 @@ impl LyricSource {
             Self::LrcLib => "LRCLIB",
             Self::Kugou => "酷狗音乐",
             Self::Kuwo => "酷我音乐",
+            Self::Unison => "Unison",
         }
     }
 }
@@ -332,6 +334,12 @@ pub struct AppConfig {
     pub top_offset: f32,
     pub bottom_offset: f32,
     pub expanded_width: f32,
+    /// Width of the expanded media page (DIP).
+    #[serde(default = "default_media_expanded_width")]
+    pub media_expanded_width: f32,
+    /// Height of the expanded media page (DIP).
+    #[serde(default = "default_media_expanded_height")]
+    pub media_expanded_height: f32,
     pub auto_scale: bool,
     pub manual_scale_percent: u32,
     pub expand_trigger: ExpandTrigger,
@@ -544,6 +552,19 @@ fn default_search_card_width() -> f32 {
     520.0
 }
 
+pub const MEDIA_EXPANDED_WIDTH_MIN: f32 = 240.0;
+pub const MEDIA_EXPANDED_WIDTH_MAX: f32 = 900.0;
+pub const MEDIA_EXPANDED_HEIGHT_MIN: f32 = 100.0;
+pub const MEDIA_EXPANDED_HEIGHT_MAX: f32 = 500.0;
+
+fn default_media_expanded_width() -> f32 {
+    295.0
+}
+
+fn default_media_expanded_height() -> f32 {
+    142.0
+}
+
 fn default_search_card_height() -> f32 {
     250.0
 }
@@ -591,6 +612,8 @@ impl Default for AppConfig {
             top_offset: 10.0,
             bottom_offset: 10.0,
             expanded_width: 295.0,
+            media_expanded_width: default_media_expanded_width(),
+            media_expanded_height: default_media_expanded_height(),
             auto_scale: true,
             manual_scale_percent: 100,
             expand_trigger: ExpandTrigger::Hover,
@@ -985,6 +1008,18 @@ impl AppConfig {
         self.top_offset = self.top_offset.clamp(0.0, 48.0);
         self.bottom_offset = self.bottom_offset.clamp(0.0, 48.0);
         self.expanded_width = self.expanded_width.clamp(280.0, 360.0);
+        if !self.media_expanded_width.is_finite() {
+            self.media_expanded_width = default_media_expanded_width();
+        }
+        if !self.media_expanded_height.is_finite() {
+            self.media_expanded_height = default_media_expanded_height();
+        }
+        self.media_expanded_width = self
+            .media_expanded_width
+            .clamp(MEDIA_EXPANDED_WIDTH_MIN, MEDIA_EXPANDED_WIDTH_MAX);
+        self.media_expanded_height = self
+            .media_expanded_height
+            .clamp(MEDIA_EXPANDED_HEIGHT_MIN, MEDIA_EXPANDED_HEIGHT_MAX);
         self.manual_scale_percent = match self.manual_scale_percent {
             100 | 125 | 150 | 175 | 200 | 225 | 250 => self.manual_scale_percent,
             v => {

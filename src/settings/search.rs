@@ -234,6 +234,16 @@ pub(super) const ITEMS: &[(SettingsTab, &str, &str)] = &[
     ),
     (
         SettingsTab::Layout,
+        "媒体卡片宽度",
+        "展开后的媒体播放卡片有多宽",
+    ),
+    (
+        SettingsTab::Layout,
+        "媒体卡片高度",
+        "展开后的媒体播放卡片有多高",
+    ),
+    (
+        SettingsTab::Layout,
         "弹簧动画劲度",
         "数值越大，展开与收起的速度越快",
     ),
