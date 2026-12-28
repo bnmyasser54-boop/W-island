@@ -6519,7 +6519,14 @@ impl IslandRenderer {
                             right: text_right,
                             bottom: mid_y + 1.0,
                         };
-                        draw_text(dc, &headline, &self.fmt_exp_title, r1, &self.solid_brush);
+                        draw_text_bidi(
+                            &self.dwrite_factory,
+                            dc,
+                            &headline,
+                            &self.fmt_exp_title,
+                            r1,
+                            &self.solid_brush,
+                        );
 
                         self.solid_brush.SetColor(&fg_secondary);
                         let r2 = D2D_RECT_F {

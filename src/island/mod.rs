@@ -1148,8 +1148,10 @@ impl IslandWindow {
                 alert.minutes_before,
                 salt,
             );
+            // The hover view: the panel opens with the line on it.
+            self.set_expanded_with_reason(true, "prayer");
             self.xiaoyu.announce(line.text, line.expr);
-            self.prayer_xiaoyu_until = Some(Instant::now() + Duration::from_secs(10));
+            self.prayer_xiaoyu_until = Some(Instant::now() + Duration::from_secs(8));
             if cfg.prayer_sound && !reminder_silent {
                 crate::alarm_audio::play_alarm_sound(
                     cfg.prayer_ringtone,
@@ -3175,7 +3177,7 @@ impl IslandWindow {
                 };
                 self.dirty = true;
             }
-            if self.expanded {
+            if self.expanded && self.prayer_xiaoyu_until.is_none() {
                 let relay_sticky =
                     self.is_file_relay_sticky_expanded(cfg) || self.hotkey_expanded_sticky;
                 match cfg.collapse_trigger {
@@ -4576,6 +4578,12 @@ impl IslandWindow {
         let was_xiaoyu_visible = self.xiaoyu.is_visible();
         if self.prayer_xiaoyu_until.is_some_and(|t| Instant::now() >= t) {
             self.prayer_xiaoyu_until = None;
+            if self.expanded
+                && !self.pointer_inside_pill
+                && self.expanded_target == crate::widgets::ExpandedTarget::Base
+            {
+                self.set_expanded_with_reason(false, "prayer_done");
+            }
         }
         let prayer_xiaoyu = self.prayer_xiaoyu_until.is_some();
         if media.has_session || self.active_toast.is_some() {

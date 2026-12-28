@@ -336,8 +336,9 @@ impl XiaoyuController {
         }
     }
 
-    /// The prayer reminder: Xiaoyu steps in with a line of her own (no card
-    /// from the system). She enters first when she is not on stage yet.
+    /// The prayer reminder: Xiaoyu steps on stage in her expanded (hover)
+    /// view and says the line there. She enters first when she is not on
+    /// stage yet.
     pub fn announce(&mut self, text: String, expr: Expression) {
         if self.lifecycle == XiaoyuLifecycle::Hidden || self.is_exiting() {
             // She has to walk in first; the line waits for that.
@@ -351,15 +352,24 @@ impl XiaoyuController {
         self.say_now(text, expr);
     }
 
-    /// Says the line right away (Xiaoyu is already on stage).
+    /// Says the line right away (Xiaoyu is already on stage), in the place the
+    /// hover greeting sits.
     fn say_now(&mut self, text: String, expr: Expression) {
-        self.start_chat("", expr);
-        self.context_text = text;
-        self.phase_duration =
-            (2.6 + self.context_text.chars().count() as f32 * 0.13).clamp(4.65, 9.0);
-        self.context_active = true;
-        self.chat_cooldown = self.rng.range(20.0, 30.0);
+        self.context_active = false;
+        self.expanded_greeting_text = None;
+        self.context_expanded = text;
+        self.expr.set(expr);
+        self.chat_wave = XiaoyuChatWave::Entering;
+        self.chat_wave_elapsed = 0.0;
+        self.pill_wants_chat_width = false;
+        self.chat_left_pin = 0.0;
         self.greeted_since_enter = true;
+        self.chat_cooldown = self.rng.range(20.0, 30.0);
+        // She waves while the line is up, like she does for a hover.
+        self.action = ActionKind::WaveGreet { from_x: self.anchor_x };
+        self.phase_elapsed = 0.0;
+        self.phase_duration =
+            (3.2 + self.context_expanded.chars().count() as f32 * 0.13).clamp(4.65, 9.0);
     }
 
     pub fn notify_user_activity(&mut self) {
