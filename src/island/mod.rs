@@ -33,8 +33,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::audio::SPECTRUM_BANDS;
 use crate::display::{resolve_target_monitor, DisplayInfo};
 use crate::config::{
-    AppConfig, CollapseTrigger, ExpandTrigger, GlassMaterial, IdleContent, IslandPosition,
-    LyricTransition,
+    AppConfig, AutoHideAction, CollapseTrigger, ExpandTrigger, GlassMaterial, IdleContent,
+    IslandPosition, LyricTransition,
 };
 use crate::gfx::backdrop::{CompositionHost, IslandCompositionSurface};
 use crate::gfx::liquid_glass::{BackdropUpdate, LiquidGlassEngine, LiquidGlassStyle};
@@ -544,6 +544,14 @@ pub struct IslandWindow {
     prayer_xiaoyu_until: Option<Instant>,
     /// Whether a media session is on (so the reminder falls back to a card).
     media_session_active: bool,
+    /// Whether the player is actually playing right now (a paused one can
+    /// still hold a session).
+    media_playing_now: bool,
+    /// When the current paused stretch began, for the idle fallback.
+    media_paused_since: Option<Instant>,
+    /// A media command the island wants sent (the prayer reminder pauses the
+    /// music a minute before the adhan).
+    pending_media_cmd: Option<MediaCommand>,
     toast_force_comet: bool,
     lyric_probe: std::sync::Arc<std::sync::Mutex<Vec<crate::lyrics::LyricSourceProbe>>>,
     lyric_probe_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -956,6 +964,9 @@ impl IslandWindow {
                 prayer_alert_minute: -1,
                 prayer_xiaoyu_until: None,
                 media_session_active: false,
+                media_playing_now: false,
+                media_paused_since: None,
+                pending_media_cmd: None,
                 toast_force_comet: false,
                 lyric_probe: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
                 lyric_probe_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1098,6 +1109,35 @@ impl IslandWindow {
         }
     }
 
+    /// A media command the island queued during a tick (sent by the main loop).
+    pub fn take_pending_media_cmd(&mut self) -> Option<MediaCommand> {
+        self.pending_media_cmd.take()
+    }
+
+    /// What the island should draw as media: the live snapshot, or an empty one
+    /// once a paused player has waited its minutes (idle fallback), and while
+    /// a Xiaoyu prayer reminder is on stage.
+    fn effective_media<'a>(&mut self, cfg: &AppConfig, live: &'a MediaSnapshot) -> &'a MediaSnapshot {
+        static EMPTY: std::sync::OnceLock<MediaSnapshot> = std::sync::OnceLock::new();
+        let empty = || EMPTY.get_or_init(MediaSnapshot::default);
+        if self.prayer_xiaoyu_until.is_some() {
+            return empty();
+        }
+        if live.has_session && !live.is_playing {
+            let since = *self.media_paused_since.get_or_insert_with(Instant::now);
+            let minutes = cfg.media_paused_idle_minutes.min(600) as u64;
+            if cfg.auto_hide_action == AutoHideAction::SwitchToIdle
+                && minutes > 0
+                && since.elapsed() >= Duration::from_secs(minutes * 60)
+            {
+                return empty();
+            }
+        } else {
+            self.media_paused_since = None;
+        }
+        live
+    }
+
     fn dispatch_due_prayer_alerts(&mut self, cfg: &AppConfig) {
         let test = crate::prayer::take_test();
         let alert = if test {
@@ -1134,34 +1174,52 @@ impl IslandWindow {
             && cfg.prayer_silent_reminders.contains(&alert.minutes_before);
         // Xiaoyu mode: she says the line herself instead of a card. With media
         // on screen she has no stage, so the card still carries the reminder.
-        if cfg.prayer_alert_style == crate::prayer::PrayerAlertStyle::Xiaoyu
-            && !self.media_session_active
-        {
-            let salt = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() / 60)
-                .unwrap_or(0);
-            let line = crate::prayer_phrase::reminder_line(
-                cfg.prayer_phrase_english,
-                alert.row,
-                alert.at_time,
-                alert.minutes_before,
-                salt,
-            );
-            // The hover view: the panel opens with the line on it.
-            self.set_expanded_with_reason(true, "prayer");
-            self.xiaoyu.announce(line.text, line.expr);
-            self.prayer_xiaoyu_until = Some(Instant::now() + Duration::from_secs(8));
-            if cfg.prayer_sound && !reminder_silent {
-                crate::alarm_audio::play_alarm_sound(
-                    cfg.prayer_ringtone,
-                    "",
-                    cfg.prayer_volume_percent,
-                    false,
-                );
+        if cfg.prayer_alert_style == crate::prayer::PrayerAlertStyle::Xiaoyu {
+            // A minute before the adhan (or right on it) she turns the music
+            // off so she has the stage to herself and says so.
+            let closing_music =
+                self.media_playing_now && (alert.at_time || alert.minutes_before <= 1);
+            if !closing_music && self.media_session_active {
+                // Music is on and it is too early to stop it: the card carries
+                // the reminder instead.
+            } else {
+                if closing_music {
+                    self.pending_media_cmd = Some(MediaCommand::TogglePlayPause);
+                }
+                let salt = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() / 60)
+                    .unwrap_or(0);
+                let line = if closing_music {
+                    crate::prayer_phrase::music_off_line(
+                        cfg.prayer_phrase_english,
+                        alert.row,
+                        salt,
+                    )
+                } else {
+                    crate::prayer_phrase::reminder_line(
+                        cfg.prayer_phrase_english,
+                        alert.row,
+                        alert.at_time,
+                        alert.minutes_before,
+                        salt,
+                    )
+                };
+                // The hover view: the panel opens with the line on it.
+                self.set_expanded_with_reason(true, "prayer");
+                self.xiaoyu.announce(line.text, line.expr);
+                self.prayer_xiaoyu_until = Some(Instant::now() + Duration::from_secs(8));
+                if cfg.prayer_sound && !reminder_silent {
+                    crate::alarm_audio::play_alarm_sound(
+                        cfg.prayer_ringtone,
+                        "",
+                        cfg.prayer_volume_percent,
+                        false,
+                    );
+                }
+                self.dirty = true;
+                return;
             }
-            self.dirty = true;
-            return;
         }
         let name = crate::prayer::row_name(alert.row, cfg.prayer_names_english);
         // The reminder speaks the same language as the prayer names: with the
@@ -2523,7 +2581,8 @@ impl IslandWindow {
             && !self.fullscreen_blocked
             && (cfg.auto_hide_action.allows_media_visibility(media.has_session, media.is_playing)
                 || self.active_toast.is_some()
-                || self.active_banner.is_some() || self.banner_phase != 0);
+                || self.active_banner.is_some() || self.banner_phase != 0
+                || self.prayer_xiaoyu_until.is_some());
         if should_show != self.is_visible {
             self.is_visible = should_show;
             self.dirty = true;
@@ -4268,6 +4327,9 @@ impl IslandWindow {
         spectrum_levels: [f32; SPECTRUM_BANDS],
         lyric_track: Option<&LyricTrack>,
     ) {
+        self.media_session_active = media.has_session;
+        self.media_playing_now = media.is_playing;
+        let media = self.effective_media(cfg, media);
         self.lyric_source_now = lyric_track.map(|t| t.source);
         self.lyric_source_wbw = lyric_track
             .is_some_and(|t| crate::lyrics::lrc::has_word_by_word_data(&t.lines));
@@ -4774,7 +4836,6 @@ impl IslandWindow {
         }
         self.dispatch_due_calendar_reminders(cfg);
         self.dispatch_due_clock_alerts(cfg);
-        self.media_session_active = media.has_session;
         self.dispatch_due_prayer_alerts(cfg);
         let standalone_widgets = widgets_visible
             && !media.has_session

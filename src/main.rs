@@ -928,6 +928,9 @@ unsafe extern "system" fn island_wndproc(
                     let own_overlay = app.tray_menu.as_ref().map(|m| m.hwnd);
                     app.island.poll_topmost(own_overlay);
                     app.island.poll_cursor(&app.cfg);
+                    if let Some(cmd) = app.island.take_pending_media_cmd() {
+                        app.smtc.send(cmd);
+                    }
                     let disable_ids = app.island.take_clock_disable_alarm_ids();
                     if !disable_ids.is_empty() {
                         let mut changed = false;

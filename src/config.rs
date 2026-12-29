@@ -458,6 +458,9 @@ pub struct AppConfig {
     pub show_compact_title: bool,
     #[serde(alias = "show_when_idle", deserialize_with = "deserialize_auto_hide_action")]
     pub auto_hide_action: AutoHideAction,
+    /// Minutes a paused player may stay before the island falls back to the
+    /// idle content (0 turns it off).
+    pub media_paused_idle_minutes: u32,
     pub show_visualizer: bool,
     pub hide_widgets_during_media: bool,
     pub media_kept_widgets: Vec<WidgetKind>,
@@ -784,6 +787,7 @@ impl Default for AppConfig {
             idle_time_style: IdleTimeStyle::MonthDayCn,
             show_compact_title: true,
             auto_hide_action: AutoHideAction::SwitchToIdle,
+            media_paused_idle_minutes: 6,
             show_visualizer: true,
             hide_widgets_during_media: false,
             media_kept_widgets: Vec::new(),

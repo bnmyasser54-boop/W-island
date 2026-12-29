@@ -145,6 +145,34 @@ const BEFORE_EN: [&[&str]; 3] = [
     ],
 ];
 
+/// Lines for when the music was playing and the reminder turns it off:
+/// `{p}` is the prayer's name.
+const MUSIC_OFF_AR: [&str; 4] = [
+    "الأغنية قفلت، {p} قرّب! يلا نصلي",
+    "وقّفتلك الأغنية عشان {p}، قوم صلّي",
+    "سيب الأغنية دلوقتي، فاضل دقيقة على {p}",
+    "قفلت الأغاني، {p} أذّن! يلا بينا نصلي",
+];
+
+const MUSIC_OFF_EN: [&str; 4] = [
+    "Music's off — {p} is here, go pray!",
+    "I paused the song, {p} is a minute away",
+    "Song stopped! {p} is calling you",
+    "Music off, time for {p} — go on",
+];
+
+/// Xiaoyu's line when she turned the music off for the prayer.
+pub fn music_off_line(english: bool, row: usize, salt: u64) -> ReminderLine {
+    let pool = if english { &MUSIC_OFF_EN[..] } else { &MUSIC_OFF_AR[..] };
+    let text = pool[(salt as usize) % pool.len()].replace("{p}", row_name(row, english));
+    let expr = match (salt / 3) % 3 {
+        0 => Expression::BigSmile,
+        1 => Expression::Sparkle,
+        _ => Expression::Playful,
+    };
+    ReminderLine { text, expr }
+}
+
 fn bucket(minutes: u32) -> usize {
     if minutes >= 25 {
         0
@@ -235,6 +263,17 @@ mod tests {
                     assert!(!before.text.contains('{'), "{}", before.text);
                     assert!(before.text.contains(&minutes.to_string()), "{}", before.text);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn music_off_lines_name_the_prayer_in_both_languages() {
+        for english in [false, true] {
+            for salt in 0..8u64 {
+                let line = music_off_line(english, 0, salt);
+                assert!(!line.text.contains('{'), "{}", line.text);
+                assert!(line.text.contains(if english { "Fajr" } else { "الفجر" }), "{}", line.text);
             }
         }
     }

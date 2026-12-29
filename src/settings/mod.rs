@@ -1248,6 +1248,7 @@ pub enum ResetField {
     SmtcManualSession,
     Visualizer,
     HideWidgetsDuringMedia,
+    MediaPausedIdle,
     AutoHideAction,
     IdleContent,
     IdleDateTime,
@@ -1422,6 +1423,7 @@ impl ResetField {
                 cfg.hide_widgets_during_media != def.hide_widgets_during_media
                     || cfg.media_kept_widgets != def.media_kept_widgets
             }
+            Self::MediaPausedIdle => cfg.media_paused_idle_minutes != def.media_paused_idle_minutes,
             Self::AutoHideAction => cfg.auto_hide_action != def.auto_hide_action,
             Self::IdleContent => {
                 if cfg.island_position.is_side() {
@@ -1685,6 +1687,7 @@ impl ResetField {
                 cfg.hide_widgets_during_media = def.hide_widgets_during_media;
                 cfg.media_kept_widgets.clone_from(&def.media_kept_widgets);
             }
+            Self::MediaPausedIdle => cfg.media_paused_idle_minutes = def.media_paused_idle_minutes,
             Self::AutoHideAction => cfg.auto_hide_action = def.auto_hide_action,
             Self::IdleContent => {
                 if cfg.island_position.is_side() {
@@ -1949,6 +1952,7 @@ pub enum ControlId {
     ToggleSmtcAutoSelect,
     ToggleVisualizer,
     ToggleHideWidgetsDuringMedia,
+    SliderMediaPausedIdle,
     ToggleLyricsEnabled,
     ToggleWordByWordLyrics,
     ToggleDualLineLyrics,
@@ -5913,7 +5917,7 @@ impl SettingsWindow {
             cfg.auto_hide_action.keeps_idle() && !cfg.island_position.is_side() && cfg.idle_content == IdleContent::Time;
         let media_rows = 5.0
             + (if cfg.smtc_auto_select { 0.0 } else { 1.0 })
-            + (if cfg.auto_hide_action.keeps_idle() { 1.0 } else { 0.0 })
+            + (if cfg.auto_hide_action.keeps_idle() { 2.0 } else { 0.0 })
             + (if show_datetime_row { 1.0 } else { 0.0 });
         let lyric_rows = if !cfg.lyrics_enabled {
             1.0
@@ -6377,6 +6381,29 @@ impl SettingsWindow {
             );
             let title_y = r4.y + (r4.h - 34.0).max(8.0) * 0.5;
             draw_feature_tag(&self.dc, Rect { x: r4.x + 38.0 + 86.0, y: title_y + 0.5, w: 56.0, h: 17.0 }, "小雨助手", theme, &self.fmt_tag);
+            idx += 1.0;
+
+            let r4b = Rect { x: card.x, y: card.y + row_h * idx, w: card.w, h: row_h };
+            draw_setting_row_header(
+                &self.dc, &mut self.svg, r4b, IconKind::Delay,
+                "暂停后回到待机", "播放器暂停后等这么久就切回待机内容，0 为不切换",
+                theme, &self.fmt_row_title, &self.fmt_row_sub, 232.0,
+            );
+            let sl_idle = Rect { x: r4b.x + r4b.w - 226.0, y: r4b.y + (row_h - 24.0) * 0.5, w: 128.0, h: 24.0 };
+            push_zone_clipped(&mut self.zones, ControlId::SliderMediaPausedIdle, sl_idle);
+            draw_slider(
+                &self.dc, sl_idle,
+                cfg.media_paused_idle_minutes.min(60) as f32 / 60.0,
+                &if crate::i18n::is_english() {
+                    format!("{} min", cfg.media_paused_idle_minutes)
+                } else {
+                    format!("{} 分钟", cfg.media_paused_idle_minutes)
+                },
+                self.hovered == Some(ControlId::SliderMediaPausedIdle),
+                self.dragging_slider == Some(ControlId::SliderMediaPausedIdle),
+                theme, &self.fmt_badge,
+            );
+            self.push_reset_btn_clipped(r4b, ResetField::MediaPausedIdle, cfg, theme, view_top);
             idx += 1.0;
 
             if show_datetime_row {
@@ -12069,6 +12096,13 @@ fn apply_slider_ratio(id: ControlId, ratio: f32, cfg: &mut AppConfig) -> bool {
             let v = (crate::config::PRAYER_EXPANDED_HEIGHT_MIN + r * span).round();
             if (cfg.prayer_expanded_height - v).abs() > 0.1 {
                 cfg.prayer_expanded_height = v;
+                return true;
+            }
+        }
+        ControlId::SliderMediaPausedIdle => {
+            let v = (r * 60.0).round() as u32;
+            if cfg.media_paused_idle_minutes != v {
+                cfg.media_paused_idle_minutes = v;
                 return true;
             }
         }
