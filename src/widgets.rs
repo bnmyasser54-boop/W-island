@@ -4252,6 +4252,30 @@ impl WidgetRenderer {
     }
 
 
+    #[allow(clippy::too_many_arguments)]
+    /// The sky of each prayer: (top, bottom) of the card's gradient.
+    fn prayer_palette(row: usize, is_dark: bool) -> ([f32; 3], [f32; 3]) {
+        if is_dark {
+            match row {
+                0 => ([0.13, 0.15, 0.36], [0.32, 0.26, 0.55]), // Fajr — dawn indigo
+                1 => ([0.36, 0.22, 0.30], [0.85, 0.48, 0.32]), // Sunrise
+                2 => ([0.10, 0.30, 0.55], [0.30, 0.62, 0.88]), // Dhuhr — midday blue
+                3 => ([0.14, 0.34, 0.42], [0.42, 0.66, 0.62]), // Asr — afternoon
+                4 => ([0.42, 0.16, 0.18], [0.92, 0.52, 0.30]), // Maghrib — sunset
+                _ => ([0.05, 0.07, 0.22], [0.16, 0.24, 0.52]), // Isha — night
+            }
+        } else {
+            match row {
+                0 => ([0.78, 0.80, 0.96], [0.90, 0.86, 0.98]),
+                1 => ([0.98, 0.88, 0.82], [1.0, 0.92, 0.80]),
+                2 => ([0.76, 0.87, 0.98], [0.90, 0.95, 1.0]),
+                3 => ([0.80, 0.93, 0.90], [0.93, 0.97, 0.92]),
+                4 => ([0.99, 0.86, 0.78], [1.0, 0.92, 0.84]),
+                _ => ([0.80, 0.83, 0.95], [0.88, 0.90, 0.98]),
+            }
+        }
+    }
+
     fn draw_prayer_widget(
         &self,
         dc: &ID2D1DeviceContext5,
