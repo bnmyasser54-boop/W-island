@@ -3334,6 +3334,7 @@ impl SettingsWindow {
             | ControlId::SliderPrayerExpandedHeight
             | ControlId::SliderMediaExpandedWidth
             | ControlId::SliderMediaExpandedHeight
+            | ControlId::SliderMediaPausedIdle
             | ControlId::SliderStiffness
             | ControlId::SliderBounce
             | ControlId::SliderSearchAnimSpeed
