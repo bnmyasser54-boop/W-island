@@ -120,3 +120,36 @@ cargo build --release --locked
 `hide_widgets_during_media` + `media_kept_widgets` (الإخفاء أثناء التشغيل)،
 و`AppConfig::save()` الموحّد. أي Widget جديد بياخد كل ده مجاناً
 بمجرد ما يلتزم بالخطوات اللي فوق — وده بيخلي أي إضافة قادمة متسقة مع التجربة الحالية.
+
+---
+
+## Plugin registry (`src/plugins/`) — Disk migrated first
+
+Disk now lives behind `src/plugins/disk.rs` and is registered in
+`src/plugins/mod.rs`. The host no longer names it for drawing: `widgets.rs`
+walks `crate::plugins::all()` and asks each plugin for
+
+| trait method | replaces |
+|---|---|
+| `kind()` | the `WidgetKind` variant |
+| `meta()` | key + label used by the UI |
+| `enabled(cfg)` | the per-widget `*_widget_enabled` check |
+| `mix_hash(h, cfg, snap)` | the widget's block in `compute_widget_cache_key` |
+| `compact_width(r, cfg, snap)` | the widget's block in `measure_compact_widths` (cache handled by the host) |
+| `draw_compact(...)` | the arm in `prepare_cache` |
+| `draw_expanded(...)` | the arm in `draw_expanded_card` |
+
+To migrate another widget:
+
+1. Create `src/plugins/<name>.rs` with a unit struct implementing
+   `WidgetPlugin`; move its `draw_<name>_widget` / `draw_expanded_<name>`
+   bodies there as free functions taking `r: &WidgetRenderer`.
+2. Add the struct to `REGISTRY` in `src/plugins/mod.rs`.
+3. In `src/widgets.rs`, replace the widget's arms in `prepare_cache` and
+   `draw_expanded_card` with `crate::plugins::by_kind(WidgetKind::X)` calls,
+   and drop its blocks from `measure_compact_widths` and
+   `compute_widget_cache_key` (the registry loop covers them).
+4. Make whatever renderer helpers the plugin calls `pub(crate)`.
+
+Still per-widget the old way (next slices): the `WidgetKind` enum, the
+`AppConfig` fields, the settings tab, and the i18n strings.

@@ -18,6 +18,7 @@ mod lyrics;
 mod prayer;
 mod prayer_phrase;
 mod physics;
+mod plugins;
 mod power;
 mod settings;
 mod search;
