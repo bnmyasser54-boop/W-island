@@ -390,7 +390,7 @@ fn parse_palette(values: Option<Vec<f32>>) -> Option<[f32; 3]> {
     Some(out.map(|v| v.clamp(0.0, 1.0)))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AeriAction {
     Toggle,
     Previous,
@@ -561,7 +561,7 @@ pub fn synthetic_word_line(track: &AeriTrack, position: f32) -> AeriLyricLine {
     AeriLyricLine { text, words: cues }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AeriHit {
     None,
     Toggle,
@@ -682,9 +682,22 @@ impl AeriBridgeService {
             }
         }
 
-        let Some(socket) = self.socket.as_mut() else { return changed; };
+        if self.socket.is_none() {
+            return changed;
+        }
+
+        let mut outgoing: Vec<String> = Vec::new();
         while let Some(action) = self.pending_actions.pop_front() {
-            if socket.send(Message::Text(action.payload().to_string())).is_err() {
+            outgoing.push(action.payload().to_string());
+        }
+        if !outgoing.is_empty() {
+            let failed = match self.socket.as_mut() {
+                Some(socket) => outgoing
+                    .iter()
+                    .any(|text| socket.send(Message::Text(text.clone())).is_err()),
+                None => false,
+            };
+            if failed {
                 self.socket = None;
                 self.snapshot.connected = false;
                 self.next_connect = Instant::now() + Duration::from_secs(2);
@@ -698,25 +711,34 @@ impl AeriBridgeService {
             // state at a slow cadence.
         }
 
-        loop {
-            match socket.read() {
-                Ok(Message::Text(text)) => {
-                    if self.handle_frame(&text) { changed = true; }
+        let mut incoming: Vec<String> = Vec::new();
+        let mut disconnected = false;
+        if let Some(socket) = self.socket.as_mut() {
+            loop {
+                match socket.read() {
+                    Ok(Message::Text(text)) => incoming.push(text.to_string()),
+                    Ok(Message::Close(_)) => {
+                        disconnected = true;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(err)) if err.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        disconnected = true;
+                        break;
+                    }
                 }
-                Ok(Message::Close(_)) => {
-                    self.socket = None;
-                    self.snapshot.connected = false;
-                    self.next_connect = Instant::now() + Duration::from_secs(2);
-                    return true;
-                }
-                Ok(_) => {}
-                Err(tungstenite::Error::Io(err)) if err.kind() == io::ErrorKind::WouldBlock => break,
-                Err(_) => {
-                    self.socket = None;
-                    self.snapshot.connected = false;
-                    self.next_connect = Instant::now() + Duration::from_secs(2);
-                    return true;
-                }
+            }
+        }
+        if disconnected {
+            self.socket = None;
+            self.snapshot.connected = false;
+            self.next_connect = Instant::now() + Duration::from_secs(2);
+            return true;
+        }
+        for text in &incoming {
+            if self.handle_frame(text) {
+                changed = true;
             }
         }
         changed

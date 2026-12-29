@@ -133,7 +133,7 @@ pub enum IslandEvent {
     PinLyricSource(crate::config::LyricSource),
 }
 
-impl Island {
+impl IslandWindow {
     pub fn aeri_service_mut(&mut self) -> &mut crate::aeri::AeriBridgeService {
         self.widget_monitor.aeri_service_mut()
     }
