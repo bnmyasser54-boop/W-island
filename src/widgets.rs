@@ -29,6 +29,9 @@ use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 
+use crate::aeri::{
+    AeriBridgeService, AeriExpandedStyle, AeriHit, AeriSettings, AeriSnapshot, AeriWidgetStyle,
+};
 use crate::ai_monitor::{
     current_unix_secs, AiCompactStyle, AiExpandedStyle, AiMonitorService, AiPlatformQuota,
     AiQuotaBucket, AiQuotaSnapshot, AiQuotaTone,
@@ -74,10 +77,12 @@ pub enum WidgetKind {
     Disk,
     Search,
     Prayer,
+    Aeri,
+    AeriSearch,
 }
 
 impl WidgetKind {
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 14;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Resource,
         Self::Network,
@@ -91,6 +96,8 @@ impl WidgetKind {
         Self::Disk,
         Self::Search,
         Self::Prayer,
+        Self::Aeri,
+        Self::AeriSearch,
     ];
     pub const DEFAULT_SIDEBAR_ORDER: [Self; Self::COUNT] = [
         Self::AiQuota,
@@ -103,6 +110,8 @@ impl WidgetKind {
         Self::Disk,
         Self::Search,
         Self::Prayer,
+        Self::Aeri,
+        Self::AeriSearch,
         Self::FileRelay,
         Self::Clipboard,
     ];
@@ -127,6 +136,8 @@ impl WidgetKind {
             Self::Disk => 9,
             Self::Search => 10,
             Self::Prayer => 11,
+            Self::Aeri => 12,
+            Self::AeriSearch => 13,
         }
     }
 
@@ -144,9 +155,13 @@ impl WidgetKind {
             Self::Disk => "磁盘空间",
             Self::Search => "搜索",
             Self::Prayer => "礼拜时间",
+            Self::Aeri => "Aeri 音乐",
+            Self::AeriSearch => "Aeri 搜索",
         }
     }
 }
+
+pub type AeriCardLayout = crate::aeri::AeriLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FileRelayHit {
@@ -568,6 +583,7 @@ pub struct WidgetSnapshot {
     pub ai_quota: AiQuotaSnapshot,
     pub file_relay: FileRelaySnapshot,
     pub disk: DiskSnapshot,
+    pub aeri: AeriSnapshot,
 }
 
 impl Default for WidgetSnapshot {
@@ -611,6 +627,7 @@ impl Default for WidgetSnapshot {
             ai_quota: AiQuotaSnapshot::default(),
             file_relay: FileRelaySnapshot::default(),
             disk: DiskSnapshot::default(),
+            aeri: AeriSnapshot::default(),
         }
     }
 }
@@ -641,6 +658,7 @@ pub struct WidgetMonitor {
     prayer_minute: i64,
     ai_service: AiMonitorService,
     disk_service: DiskService,
+    aeri_service: AeriBridgeService,
     primed: bool,
 }
 
@@ -672,8 +690,13 @@ impl WidgetMonitor {
             prayer_minute: -1,
             ai_service: AiMonitorService::new(),
             disk_service: DiskService::new(),
+            aeri_service: AeriBridgeService::new(AeriSettings::default()),
             primed: false,
         }
+    }
+
+    pub fn aeri_service_mut(&mut self) -> &mut AeriBridgeService {
+        &mut self.aeri_service
     }
 
     pub fn clock_service_mut(&mut self) -> &mut ClockService {
@@ -865,6 +888,22 @@ impl WidgetMonitor {
             false
         };
 
+        let aeri_changed = if cfg.aeri_widget_enabled
+            || cfg.aeri_search_widget_enabled
+            || expanded_widget == Some(WidgetKind::Aeri)
+            || expanded_widget == Some(WidgetKind::AeriSearch)
+        {
+            self.aeri_service.set_settings(cfg.aeri.clone());
+            if self.aeri_service.poll() {
+                self.snapshot.aeri = self.aeri_service.snapshot().clone();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
         if !want_cpu && !want_gpu && !want_ram && !want_net {
             self.last_sample_at = None;
             self.prev_cpu = None;
@@ -872,7 +911,7 @@ impl WidgetMonitor {
             self.clear_gpu_runtime(None);
             self.prev_net = None;
             self.primed = false;
-            return weather_changed || battery_changed || calendar_changed || clock_changed || ai_changed || disk_changed || prayer_changed;
+            return weather_changed || battery_changed || calendar_changed || clock_changed || ai_changed || disk_changed || prayer_changed || aeri_changed;
         }
 
         let now = Instant::now();
@@ -903,7 +942,7 @@ impl WidgetMonitor {
         let interval_ms = if self.primed { 1000 } else { 250 };
         if let Some(last) = self.last_sample_at {
             if now.duration_since(last).as_millis() < interval_ms {
-                return weather_changed || battery_changed || calendar_changed || clock_changed || ai_changed || disk_changed || prayer_changed;
+                return weather_changed || battery_changed || calendar_changed || clock_changed || ai_changed || disk_changed || prayer_changed || aeri_changed;
             }
         }
 
@@ -1888,6 +1927,8 @@ pub fn compute_widget_hit_rects(
         (WidgetKind::Disk, Rect::default()),
         (WidgetKind::Search, Rect::default()),
         (WidgetKind::Prayer, Rect::default()),
+        (WidgetKind::Aeri, Rect::default()),
+        (WidgetKind::AeriSearch, Rect::default()),
     ];
     let half_gap = WIDGET_ITEM_GAP * 0.5;
     for kind in WidgetKind::ALL {
@@ -1982,6 +2023,8 @@ pub fn is_widget_visible(cfg: &AppConfig, kind: WidgetKind) -> bool {
         WidgetKind::Disk => cfg.disk_widget_enabled,
         WidgetKind::Search => cfg.search_widget_enabled && cfg.search_show_strip_icon,
         WidgetKind::Prayer => cfg.prayer_widget_enabled,
+        WidgetKind::Aeri => cfg.aeri_widget_enabled,
+        WidgetKind::AeriSearch => cfg.aeri_search_widget_enabled,
     }
 }
 
@@ -2227,6 +2270,22 @@ pub fn measure_widget_width(
                 return 0.0;
             }
             24.0
+        }
+        WidgetKind::Aeri => {
+            if !cfg.aeri_widget_enabled {
+                return 0.0;
+            }
+            match cfg.aeri.widget_style {
+                AeriWidgetStyle::ArtTitle => 118.0,
+                AeriWidgetStyle::VinylMeter => 138.0,
+                AeriWidgetStyle::Minimal => 34.0,
+            }
+        }
+        WidgetKind::AeriSearch => {
+            if !cfg.aeri_search_widget_enabled {
+                return 0.0;
+            }
+            36.0
         }
     }
 }
@@ -3359,6 +3418,18 @@ impl WidgetRenderer {
             out[WidgetKind::Search.index()] = 24.0;
         }
 
+        if is_widget_visible(cfg, WidgetKind::Aeri) {
+            out[WidgetKind::Aeri.index()] = match cfg.aeri.widget_style {
+                AeriWidgetStyle::ArtTitle => 118.0,
+                AeriWidgetStyle::VinylMeter => 138.0,
+                AeriWidgetStyle::Minimal => 34.0,
+            };
+        }
+
+        if is_widget_visible(cfg, WidgetKind::AeriSearch) {
+            out[WidgetKind::AeriSearch.index()] = 36.0;
+        }
+
         if is_widget_visible(cfg, WidgetKind::Disk) {
             let label = snap.disk.compact_label(cfg.disk_style);
             let sys_pct = snap
@@ -3547,6 +3618,12 @@ impl WidgetRenderer {
                 WidgetKind::Search => {
                     self.draw_search_widget(dc, slot, is_dark, item_alpha);
                 }
+                WidgetKind::Aeri => {
+                    self.draw_aeri_widget(dc, brush, cfg, &snap.aeri, slot, is_dark, item_alpha);
+                }
+                WidgetKind::AeriSearch => {
+                    self.draw_aeri_search_widget(dc, cfg, &snap.aeri, slot, is_dark, item_alpha);
+                }
                 WidgetKind::Prayer => {
                     self.draw_prayer_widget(dc, brush, cfg, &snap.prayer, slot, is_dark, item_alpha);
                 }
@@ -3603,6 +3680,8 @@ impl WidgetRenderer {
         search_hover: SearchHit,
         search_layout: &mut SearchCardLayout,
         search_card: Option<&crate::island::SearchCardView>,
+        aeri_hover: AeriHit,
+        aeri_layout: &mut AeriCardLayout,
     ) {
         if alpha <= 0.01 || pill.w < 160.0 || pill.h < 90.0 {
             return;
@@ -3731,6 +3810,301 @@ impl WidgetRenderer {
             WidgetKind::Prayer => {
                 self.draw_expanded_prayer(dc, brush, cfg, &snap.prayer, pill, corner_r, is_dark, alpha, anim_time);
             }
+            WidgetKind::Aeri => self.draw_expanded_aeri(
+                dc, brush, cfg, &snap.aeri, pill, is_dark, alpha, anim_time, aeri_hover, aeri_layout,
+            ),
+            WidgetKind::AeriSearch => self.draw_expanded_aeri_search(
+                dc, brush, cfg, &snap.aeri, pill, is_dark, alpha, aeri_hover, aeri_layout,
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_aeri_widget(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        brush: &ID2D1SolidColorBrush,
+        cfg: &AppConfig,
+        snap: &AeriSnapshot,
+        slot: Rect,
+        is_dark: bool,
+        alpha: f32,
+    ) {
+        let cy = slot.y + slot.h * 0.5;
+        let accent = if cfg.aeri.color_mode.capsule() {
+            snap.accent
+        } else {
+            [1.0, 0.51, 0.36]
+        };
+        let accent_rgb = ((accent[0] * 255.0) as u32) << 16
+            | ((accent[1] * 255.0) as u32) << 8
+            | (accent[2] * 255.0) as u32;
+        let fg = primary_text_color(is_dark, alpha);
+        let icon = if snap.playing {
+            crate::gfx::svg::IconKind::Pause
+        } else {
+            crate::gfx::svg::IconKind::Play
+        };
+        self.weather_svg.borrow_mut().draw(
+            dc,
+            icon,
+            slot.x + 11.0,
+            cy,
+            12.5,
+            accent_rgb,
+            0.95 * alpha,
+        );
+        if cfg.aeri.widget_style != AeriWidgetStyle::Minimal {
+            let title = snap
+                .current
+                .as_ref()
+                .map(|t| t.title.as_str())
+                .unwrap_or("Aeri");
+            self.draw_direct_text(
+                dc,
+                title,
+                &self.fmt_single_lead,
+                Rect {
+                    x: slot.x + 21.0,
+                    y: single_line_y(cy),
+                    w: (slot.w - 23.0).max(16.0),
+                    h: SINGLE_LINE_H,
+                },
+                brush,
+                fg,
+            );
+        }
+    }
+
+    fn draw_aeri_search_widget(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        cfg: &AppConfig,
+        snap: &AeriSnapshot,
+        slot: Rect,
+        is_dark: bool,
+        alpha: f32,
+    ) {
+        let _ = is_dark;
+        let accent = if cfg.aeri.color_mode.capsule() {
+            snap.accent
+        } else {
+            [1.0, 0.51, 0.36]
+        };
+        let rgb = ((accent[0] * 255.0) as u32) << 16
+            | ((accent[1] * 255.0) as u32) << 8
+            | (accent[2] * 255.0) as u32;
+        self.weather_svg.borrow_mut().draw(
+            dc,
+            crate::gfx::svg::IconKind::Search,
+            slot.x + slot.w * 0.5,
+            slot.y + slot.h * 0.5,
+            14.0,
+            rgb,
+            0.94 * alpha,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_expanded_aeri(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        brush: &ID2D1SolidColorBrush,
+        cfg: &AppConfig,
+        snap: &AeriSnapshot,
+        pill: Rect,
+        is_dark: bool,
+        alpha: f32,
+        _anim_time: f32,
+        _hover: AeriHit,
+        layout: &mut AeriCardLayout,
+    ) {
+        layout.clear();
+        let accent = if cfg.aeri.color_mode.expanded() {
+            snap.accent
+        } else {
+            [1.0, 0.51, 0.36]
+        };
+        let accent_rgb = ((accent[0] * 255.0) as u32) << 16
+            | ((accent[1] * 255.0) as u32) << 8
+            | (accent[2] * 255.0) as u32;
+        let text = primary_text_color(is_dark, alpha);
+        let muted = secondary_text_color(is_dark, alpha);
+        let title = snap
+            .current
+            .as_ref()
+            .map(|t| t.title.as_str())
+            .unwrap_or("Nothing playing");
+        let artist = snap
+            .current
+            .as_ref()
+            .map(|t| t.artist.as_str())
+            .unwrap_or("Connect Aeri Bridge");
+        self.draw_card_header(
+            dc,
+            brush,
+            pill,
+            "Aeri",
+            "Remote",
+            accent,
+            if snap.connected { "Bridge online" } else { "Offline" },
+            is_dark,
+            alpha,
+        );
+        self.draw_direct_text(
+            dc,
+            title,
+            &self.fmt_exp_hdr_bold,
+            Rect {
+                x: pill.x + 16.0,
+                y: pill.y + 45.0,
+                w: pill.w - 32.0,
+                h: 20.0,
+            },
+            brush,
+            text,
+        );
+        self.draw_direct_text(
+            dc,
+            artist,
+            &self.fmt_exp_sub,
+            Rect {
+                x: pill.x + 16.0,
+                y: pill.y + 67.0,
+                w: pill.w - 32.0,
+                h: 15.0,
+            },
+            brush,
+            muted,
+        );
+        self.draw_luminous_hbar(
+            dc,
+            brush,
+            Rect {
+                x: pill.x + 16.0,
+                y: pill.y + 92.0,
+                w: pill.w - 32.0,
+                h: 6.0,
+            },
+            snap.progress(),
+            accent,
+            is_dark,
+            alpha,
+        );
+        let y = pill.y + pill.h - 43.0;
+        let centers = [
+            pill.x + pill.w * 0.31,
+            pill.x + pill.w * 0.50,
+            pill.x + pill.w * 0.69,
+        ];
+        let icons = [
+            crate::gfx::svg::IconKind::SkipPrev,
+            if snap.playing {
+                crate::gfx::svg::IconKind::Pause
+            } else {
+                crate::gfx::svg::IconKind::Play
+            },
+            crate::gfx::svg::IconKind::SkipNext,
+        ];
+        let hits = [AeriHit::Previous, AeriHit::Toggle, AeriHit::Next];
+        for i in 0..3 {
+            self.weather_svg.borrow_mut().draw(
+                dc,
+                icons[i],
+                centers[i],
+                y,
+                if i == 1 { 19.0 } else { 15.0 },
+                accent_rgb,
+                0.96 * alpha,
+            );
+            layout.push(
+                hits[i],
+                Rect {
+                    x: centers[i] - 20.0,
+                    y: y - 20.0,
+                    w: 40.0,
+                    h: 40.0,
+                },
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_expanded_aeri_search(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        brush: &ID2D1SolidColorBrush,
+        cfg: &AppConfig,
+        snap: &AeriSnapshot,
+        pill: Rect,
+        is_dark: bool,
+        alpha: f32,
+        _hover: AeriHit,
+        layout: &mut AeriCardLayout,
+    ) {
+        layout.clear();
+        let accent = if cfg.aeri.color_mode.expanded() {
+            snap.accent
+        } else {
+            [1.0, 0.51, 0.36]
+        };
+        self.draw_card_header(
+            dc,
+            brush,
+            pill,
+            "Aeri",
+            "Search",
+            accent,
+            if cfg.aeri.offline_only {
+                "Downloads only"
+            } else {
+                "YouTube Music"
+            },
+            is_dark,
+            alpha,
+        );
+        let rows: Vec<&crate::aeri::AeriTrack> = if cfg.aeri.offline_only {
+            snap.downloaded_tracks().collect()
+        } else {
+            snap.search_results.iter().collect()
+        };
+        for (i, track) in rows.iter().take(5).enumerate() {
+            let y = pill.y + 45.0 + i as f32 * 31.0;
+            self.draw_direct_text(
+                dc,
+                &track.title,
+                &self.fmt_exp_sub,
+                Rect {
+                    x: pill.x + 16.0,
+                    y,
+                    w: pill.w - 32.0,
+                    h: 14.0,
+                },
+                brush,
+                primary_text_color(is_dark, alpha),
+            );
+            self.draw_direct_text(
+                dc,
+                &track.artist,
+                &self.fmt_exp_tiny_left,
+                Rect {
+                    x: pill.x + 16.0,
+                    y: y + 14.0,
+                    w: pill.w - 32.0,
+                    h: 11.0,
+                },
+                brush,
+                secondary_text_color(is_dark, alpha),
+            );
+            layout.push(
+                AeriHit::SearchResult(i),
+                Rect {
+                    x: pill.x + 10.0,
+                    y: y - 3.0,
+                    w: pill.w - 20.0,
+                    h: 29.0,
+                },
+            );
         }
     }
 
@@ -12781,6 +13155,18 @@ fn compute_widget_cache_key(
     }
     mix(&mut h, cfg.search_widget_enabled as u64);
     mix(&mut h, cfg.search_show_strip_icon as u64);
+    mix(&mut h, cfg.aeri_widget_enabled as u64);
+    mix(&mut h, cfg.aeri_search_widget_enabled as u64);
+    if cfg.aeri_widget_enabled || cfg.aeri_search_widget_enabled {
+        mix(&mut h, cfg.aeri.widget_style as u64);
+        mix(&mut h, cfg.aeri.color_mode as u64);
+        mix(&mut h, snap.aeri.revision);
+        mix(&mut h, snap.aeri.connected as u64);
+        mix(&mut h, snap.aeri.playing as u64);
+        if let Some(track) = &snap.aeri.current {
+            mix(&mut h, fnv_str(&track.title));
+        }
+    }
     for i in 0..WidgetKind::COUNT {
         mix(&mut h, (anim.slot_x[i] * 4.0).round() as i64 as u64);
         mix(&mut h, (anim.slot_w[i] * 4.0).round() as i64 as u64);

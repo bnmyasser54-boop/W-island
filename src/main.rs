@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod ai_monitor;
+mod aeri;
 mod alarm_audio;
 mod audio;
 mod config;
@@ -722,7 +723,14 @@ fn handle_island_event(
             *pending_menu = Some(Some((x, y)));
         }
         IslandEvent::MediaCmd(cmd) => {
-            app.smtc.send(cmd);
+            // The Aeri widget owns media control when enabled. Do not send a
+            // second SMTC command to the same player.
+            if !(app.cfg.aeri_widget_enabled && app.cfg.aeri.stop_default_media_widget) {
+                app.smtc.send(cmd);
+            }
+        }
+        IslandEvent::AeriCmd(cmd) => {
+            app.island.aeri_service_mut().send(cmd);
         }
         IslandEvent::SelectSession(source_id) => {
             app.smtc.select_session(&source_id);

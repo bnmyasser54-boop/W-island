@@ -120,6 +120,8 @@ pub enum SettingsTab {
     WidgetDisk = 14,
     WidgetSearch = 15,
     WidgetPrayer = 16,
+    WidgetAeri = 17,
+    WidgetAeriSearch = 18,
 }
 
 const EXPAND_DELAY_PRESETS_MS: [u32; 8] = [0, 50, 100, 150, 200, 300, 500, 800];
@@ -190,6 +192,11 @@ pub enum DropdownKind {
     DiskExpandedStyle,
     SearchExpandMode,
     SearchIconMode,
+    AeriExpandMode,
+    AeriSearchExpandMode,
+    AeriWidgetStyle,
+    AeriExpandedStyle,
+    AeriColorMode,
     CalendarRepeat,
     CalendarDuration,
     ResourceGpu,
@@ -335,6 +342,10 @@ impl DropdownKind {
             Self::DiskStyle => &["盘符与占用率", "剩余空间", "极简图标"],
             Self::DiskExpandedStyle => &["驱动器列表", "卡片总览"],
             Self::SearchIconMode => &["跟随搜索引擎图标", "统一搜索图标"],
+            Self::AeriExpandMode | Self::AeriSearchExpandMode => &["可展开", "仅翻页", "不交互"],
+            Self::AeriWidgetStyle => &["封面与标题", "黑胶进度", "极简"],
+            Self::AeriExpandedStyle => &["正在播放", "歌词", "播放队列", "下载"],
+            Self::AeriColorMode => &["不取色", "仅胶囊", "仅展开页", "胶囊与展开页"],
             Self::AiQuotaStyle => &["简称双环与余量", "双环与余量", "简称与倒计时", "极简百分比"],
             Self::AiQuotaExpandedStyle => &["双窗详情", "多平台总览"],
             Self::AiQuotaRefreshInterval => &["每 30 秒", "每 1 分钟", "每 2 分钟", "每 5 分钟"],
@@ -606,6 +617,26 @@ impl DropdownKind {
                 crate::search::SearchIconMode::FollowEngine => 0,
                 crate::search::SearchIconMode::Unified => 1,
             },
+            Self::AeriExpandMode => WidgetExpandMode::ALL
+                .iter()
+                .position(|&m| m == cfg.aeri_expand_mode)
+                .unwrap_or(0),
+            Self::AeriSearchExpandMode => WidgetExpandMode::ALL
+                .iter()
+                .position(|&m| m == cfg.aeri_search_expand_mode)
+                .unwrap_or(0),
+            Self::AeriWidgetStyle => crate::aeri::AeriWidgetStyle::ALL
+                .iter()
+                .position(|&x| x == cfg.aeri.widget_style)
+                .unwrap_or(0),
+            Self::AeriExpandedStyle => crate::aeri::AeriExpandedStyle::ALL
+                .iter()
+                .position(|&x| x == cfg.aeri.expanded_style)
+                .unwrap_or(0),
+            Self::AeriColorMode => crate::aeri::AeriColorMode::ALL
+                .iter()
+                .position(|&x| x == cfg.aeri.color_mode)
+                .unwrap_or(0),
             Self::CalendarRepeat | Self::CalendarDuration | Self::ResourceGpu => 0,
         }
     }
@@ -1200,6 +1231,46 @@ impl DropdownKind {
                     cfg.language = v;
                     crate::i18n::set_language(v);
                     return true;
+                }
+            }
+            Self::AeriExpandMode => {
+                if let Some(&v) = WidgetExpandMode::ALL.get(idx) {
+                    if cfg.aeri_expand_mode != v {
+                        cfg.aeri_expand_mode = v;
+                        return true;
+                    }
+                }
+            }
+            Self::AeriSearchExpandMode => {
+                if let Some(&v) = WidgetExpandMode::ALL.get(idx) {
+                    if cfg.aeri_search_expand_mode != v {
+                        cfg.aeri_search_expand_mode = v;
+                        return true;
+                    }
+                }
+            }
+            Self::AeriWidgetStyle => {
+                if let Some(&v) = crate::aeri::AeriWidgetStyle::ALL.get(idx) {
+                    if cfg.aeri.widget_style != v {
+                        cfg.aeri.widget_style = v;
+                        return true;
+                    }
+                }
+            }
+            Self::AeriExpandedStyle => {
+                if let Some(&v) = crate::aeri::AeriExpandedStyle::ALL.get(idx) {
+                    if cfg.aeri.expanded_style != v {
+                        cfg.aeri.expanded_style = v;
+                        return true;
+                    }
+                }
+            }
+            Self::AeriColorMode => {
+                if let Some(&v) = crate::aeri::AeriColorMode::ALL.get(idx) {
+                    if cfg.aeri.color_mode != v {
+                        cfg.aeri.color_mode = v;
+                        return true;
+                    }
                 }
             }
             Self::UiFont | Self::CalendarRepeat | Self::CalendarDuration => {}
@@ -1990,6 +2061,11 @@ pub enum ControlId {
     ToggleFileRelayWidget,
     ToggleFileRelayMoveOnDrag,
     ToggleDiskWidget,
+    ToggleAeriWidget,
+    ToggleAeriSearchWidget,
+    ToggleAeriWordByWord,
+    ToggleAeriOfflineOnly,
+    ToggleAeriStopMedia,
     ToggleSearchWidget,
     ToggleSearchFixedMode,
     ToggleSearchStripIcon,
@@ -2925,6 +3001,8 @@ impl SettingsWindow {
             Some(ControlId::Nav(SettingsTab::WidgetDisk)) => Some(WidgetKind::Disk),
             Some(ControlId::Nav(SettingsTab::WidgetSearch)) => Some(WidgetKind::Search),
             Some(ControlId::Nav(SettingsTab::WidgetPrayer)) => Some(WidgetKind::Prayer),
+            Some(ControlId::Nav(SettingsTab::WidgetAeri)) => Some(WidgetKind::Aeri),
+            Some(ControlId::Nav(SettingsTab::WidgetAeriSearch)) => Some(WidgetKind::AeriSearch),
             _ => None,
         }
     }
@@ -3803,6 +3881,40 @@ impl SettingsWindow {
                 logger::info("SETTINGS", &format!("Disk widget -> {}", next));
                 SettingsAction::ConfigChanged
             }
+            ControlId::ToggleAeriWidget => {
+                let next = !cfg.aeri_widget_enabled;
+                cfg.set_widget_enabled(WidgetKind::Aeri, next);
+                cfg.aeri.enabled = next || cfg.aeri_search_widget_enabled;
+                if !next {
+                    self.close_dropdown();
+                    self.scroll_y = 0.0;
+                }
+                logger::info("SETTINGS", &format!("Aeri widget -> {}", next));
+                SettingsAction::ConfigChanged
+            }
+            ControlId::ToggleAeriSearchWidget => {
+                let next = !cfg.aeri_search_widget_enabled;
+                cfg.set_widget_enabled(WidgetKind::AeriSearch, next);
+                cfg.aeri.enabled = cfg.aeri_widget_enabled || next;
+                if !next {
+                    self.close_dropdown();
+                    self.scroll_y = 0.0;
+                }
+                logger::info("SETTINGS", &format!("Aeri search widget -> {}", next));
+                SettingsAction::ConfigChanged
+            }
+            ControlId::ToggleAeriWordByWord => {
+                cfg.aeri.word_by_word = !cfg.aeri.word_by_word;
+                SettingsAction::ConfigChanged
+            }
+            ControlId::ToggleAeriOfflineOnly => {
+                cfg.aeri.offline_only = !cfg.aeri.offline_only;
+                SettingsAction::ConfigChanged
+            }
+            ControlId::ToggleAeriStopMedia => {
+                cfg.aeri.stop_default_media_widget = !cfg.aeri.stop_default_media_widget;
+                SettingsAction::ConfigChanged
+            }
             ControlId::ToggleSearchWidget => {
                 let next = !cfg.search_widget_enabled;
                 cfg.set_widget_enabled(WidgetKind::Search, next);
@@ -4422,7 +4534,9 @@ impl SettingsWindow {
                 | SettingsTab::WidgetFileRelay
                 | SettingsTab::WidgetDisk
                 | SettingsTab::WidgetSearch
-                | SettingsTab::WidgetPrayer => {
+                | SettingsTab::WidgetPrayer
+                | SettingsTab::WidgetAeri
+                | SettingsTab::WidgetAeriSearch => {
                     let kind = match tab {
                         SettingsTab::WidgetResource => WidgetKind::Resource,
                         SettingsTab::WidgetNetwork => WidgetKind::Network,
@@ -4435,6 +4549,8 @@ impl SettingsWindow {
                         SettingsTab::WidgetDisk => WidgetKind::Disk,
                         SettingsTab::WidgetSearch => WidgetKind::Search,
                         SettingsTab::WidgetPrayer => WidgetKind::Prayer,
+                        SettingsTab::WidgetAeri => WidgetKind::Aeri,
+                        SettingsTab::WidgetAeriSearch => WidgetKind::AeriSearch,
                         _ => WidgetKind::AiQuota,
                     };
                     5 + cfg.sidebar_order.iter().position(|k| *k == kind).unwrap_or(kind.index())
@@ -4453,7 +4569,7 @@ impl SettingsWindow {
             if r.y + r.h <= 48.0 || r.y >= SETTINGS_H_DIP - 10.0 { continue; }
             fill_rr(&self.dc, r, 6.0, if self.hovered == Some(ControlId::SearchResult(*index)) { theme.hover_bg } else { theme.card_bg });
             draw_text_s(&self.dc, title, &self.fmt_row_title, Rect { x: r.x + 12.0, y: r.y + 4.0, w: r.w - 24.0, h: 22.0 }, theme.text_primary);
-            let page = match tab { SettingsTab::General => "通用设置", SettingsTab::Appearance => "外观与材质", SettingsTab::Media => "媒体与待机", SettingsTab::Layout => "布局与交互", SettingsTab::About => "性能与关于", SettingsTab::WidgetResource => "资源监控", SettingsTab::WidgetNetwork => "网络监控", SettingsTab::WidgetWeather => "实时天气", SettingsTab::WidgetClipboard => "剪贴板", SettingsTab::WidgetBattery => "设备电量", SettingsTab::WidgetCalendar => "日历日程", SettingsTab::WidgetClock => "时钟计时", SettingsTab::WidgetAiQuota => "Agent 监控", SettingsTab::WidgetFileRelay => "文件中转站", SettingsTab::WidgetDisk => "磁盘空间", SettingsTab::WidgetSearch => "搜索", SettingsTab::WidgetPrayer => "礼拜时间" };
+            let page = match tab { SettingsTab::General => "通用设置", SettingsTab::Appearance => "外观与材质", SettingsTab::Media => "媒体与待机", SettingsTab::Layout => "布局与交互", SettingsTab::About => "性能与关于", SettingsTab::WidgetResource => "资源监控", SettingsTab::WidgetNetwork => "网络监控", SettingsTab::WidgetWeather => "实时天气", SettingsTab::WidgetClipboard => "剪贴板", SettingsTab::WidgetBattery => "设备电量", SettingsTab::WidgetCalendar => "日历日程", SettingsTab::WidgetClock => "时钟计时", SettingsTab::WidgetAiQuota => "Agent 监控", SettingsTab::WidgetFileRelay => "文件中转站", SettingsTab::WidgetDisk => "磁盘空间", SettingsTab::WidgetSearch => "搜索", SettingsTab::WidgetPrayer => "礼拜时间", SettingsTab::WidgetAeri => "Aeri 音乐", SettingsTab::WidgetAeriSearch => "Aeri 搜索" };
             draw_text_s(&self.dc, &format!("{} · {}", crate::i18n::tr(page), crate::i18n::tr(desc)), &self.fmt_row_sub, Rect { x: r.x + 12.0, y: r.y + 27.0, w: r.w - 24.0, h: 20.0 }, theme.text_muted);
             self.zones.push(HitZone { id: ControlId::SearchResult(*index), rect: Rect { y: r.y.max(48.0), h: (r.y+r.h).min(SETTINGS_H_DIP-10.0)-r.y.max(48.0), ..r } });
         }
@@ -4523,6 +4639,8 @@ impl SettingsWindow {
                 WidgetKind::Disk => (SettingsTab::WidgetDisk, IconKind::HardDrive),
                 WidgetKind::Search => (SettingsTab::WidgetSearch, IconKind::Search),
                 WidgetKind::Prayer => (SettingsTab::WidgetPrayer, IconKind::Sun),
+                WidgetKind::Aeri => (SettingsTab::WidgetAeri, IconKind::Music),
+                WidgetKind::AeriSearch => (SettingsTab::WidgetAeriSearch, IconKind::Search),
             };
             let lifted = self.sidebar.floating == Some(kind) && self.sidebar.lift > 0.0;
             let row_y = if kind.is_relay_section() {
@@ -4935,6 +5053,12 @@ impl SettingsWindow {
                 }
                 SettingsTab::WidgetPrayer => {
                     self.render_prayer_widget_tab(content_x, content_w, cfg, &theme);
+                }
+                SettingsTab::WidgetAeri => {
+                    self.render_aeri_widget_tab(content_x, content_w, cfg, &theme);
+                }
+                SettingsTab::WidgetAeriSearch => {
+                    self.render_aeri_search_widget_tab(content_x, content_w, cfg, &theme);
                 }
             }
 
@@ -10378,6 +10502,254 @@ impl SettingsWindow {
         self.scroll_y = 0.0;
     }
 
+    fn render_aeri_widget_tab(
+        &mut self,
+        cx: f32,
+        cw: f32,
+        cfg: &AppConfig,
+        theme: &Theme,
+    ) {
+        draw_text_s(
+            &self.dc,
+            "Aeri 音乐",
+            &self.fmt_page_title,
+            Rect { x: cx, y: 12.0, w: cw, h: 28.0 },
+            theme.text_primary,
+        );
+
+        let clip_top = 48.0;
+        let clip_h = SETTINGS_H_DIP - clip_top - 10.0;
+        let row_h = 56.0;
+        unsafe {
+            self.dc.PushAxisAlignedClip(
+                &Rect { x: cx - 2.0, y: clip_top, w: cw + 4.0, h: clip_h }.d2d(),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+        }
+        let card1 = Rect { x: cx, y: 52.0 - self.scroll_y, w: cw, h: row_h };
+        draw_card(&self.dc, card1, theme);
+        let show_expand_dd = cfg.widget_expand_enabled && cfg.aeri_widget_enabled;
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            card1,
+            IconKind::Music,
+            "开启 Aeri 音乐",
+            "连接本机 Aeri 桥接服务 (ws://127.0.0.1:8765)，在灵动岛显示正在播放与播放控制",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            if show_expand_dd { 174.0 } else { 88.0 },
+        );
+        let toggle = Rect {
+            x: card1.x + card1.w - 78.0,
+            y: card1.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        if show_expand_dd {
+            let w = self.dropdown_width(DropdownKind::AeriExpandMode, 140.0);
+            let dd_exp = Rect { x: toggle.x - 8.0 - w, y: card1.y + (row_h - 24.0) * 0.5, w, h: 24.0 };
+            self.draw_inline_dropdown(
+                dd_exp,
+                DropdownKind::AeriExpandMode,
+                cfg.aeri_expand_mode.label_zh(),
+                Some((clip_top, SETTINGS_H_DIP)),
+                theme,
+            );
+        }
+        if toggle.y + toggle.h > clip_top && toggle.y < SETTINGS_H_DIP {
+            self.zones.push(HitZone { id: ControlId::ToggleAeriWidget, rect: toggle });
+        }
+        draw_toggle(
+            &self.dc,
+            toggle,
+            cfg.aeri_widget_enabled,
+            self.hovered == Some(ControlId::ToggleAeriWidget),
+            theme,
+        );
+
+        if !cfg.aeri_widget_enabled {
+            unsafe {
+                self.dc.PopAxisAlignedClip();
+            }
+            self.max_scroll_y = 0.0;
+            self.scroll_y = 0.0;
+            return;
+        }
+
+        let mut y = card1.y + card1.h + 12.0;
+        let group = Rect { x: cx, y, w: cw, h: row_h * 3.0 };
+        draw_card(&self.dc, group, theme);
+        self.draw_dropdown_row(
+            Rect { x: cx, y, w: cw, h: row_h },
+            IconKind::Style,
+            "灵动岛显示样式",
+            "选择收起时在灵动岛上展示的 Aeri 形态",
+            DropdownKind::AeriWidgetStyle,
+            cfg.aeri.widget_style.label_zh(),
+            None,
+            None,
+            cfg,
+            theme,
+        );
+        self.draw_dropdown_row(
+            Rect { x: cx, y: y + row_h, w: cw, h: row_h },
+            IconKind::WidgetExpand,
+            "展开态卡片布局",
+            "选择展开后 Aeri 面板的内容",
+            DropdownKind::AeriExpandedStyle,
+            cfg.aeri.expanded_style.label_zh(),
+            None,
+            None,
+            cfg,
+            theme,
+        );
+        self.draw_dropdown_row(
+            Rect { x: cx, y: y + row_h * 2.0, w: cw, h: row_h },
+            IconKind::Palette,
+            "动态取色",
+            "使用封面主色为胶囊与展开页上色",
+            DropdownKind::AeriColorMode,
+            cfg.aeri.color_mode.label_zh(),
+            None,
+            None,
+            cfg,
+            theme,
+        );
+
+        y += group.h + 12.0;
+        let toggles = [
+            (
+                ControlId::ToggleAeriWordByWord,
+                IconKind::Lyrics,
+                "逐词歌词",
+                "歌词随播放进度逐词高亮",
+                cfg.aeri.word_by_word,
+            ),
+            (
+                ControlId::ToggleAeriOfflineOnly,
+                IconKind::Download,
+                "仅离线下载",
+                "只显示已下载的歌曲，不向在线目录搜索",
+                cfg.aeri.offline_only,
+            ),
+            (
+                ControlId::ToggleAeriStopMedia,
+                IconKind::Music,
+                "停用默认媒体控制",
+                "Aeri 接管媒体时，不再向系统媒体会话发送重复的播放命令",
+                cfg.aeri.stop_default_media_widget,
+            ),
+        ];
+        let toggle_card = Rect { x: cx, y, w: cw, h: row_h * 3.0 };
+        draw_card(&self.dc, toggle_card, theme);
+        for (i, (id, icon, title, sub, on)) in toggles.into_iter().enumerate() {
+            let r = Rect { x: cx, y: y + i as f32 * row_h, w: cw, h: row_h };
+            draw_setting_row_header(
+                &self.dc,
+                &mut self.svg,
+                r,
+                icon,
+                title,
+                sub,
+                theme,
+                &self.fmt_row_title,
+                &self.fmt_row_sub,
+                88.0,
+            );
+            let tr = Rect {
+                x: r.x + r.w - 78.0,
+                y: r.y + (row_h - 20.0) * 0.5,
+                w: 38.0,
+                h: 20.0,
+            };
+            if tr.y + tr.h > clip_top && tr.y < SETTINGS_H_DIP {
+                self.zones.push(HitZone { id, rect: tr });
+            }
+            draw_toggle(&self.dc, tr, on, self.hovered == Some(id), theme);
+        }
+
+        y += toggle_card.h + 12.0;
+        self.render_widget_order_card(cx, y, cw, WidgetKind::Aeri, cfg, theme);
+        let total_h = (y + 48.0) - card1.y;
+        unsafe {
+            self.dc.PopAxisAlignedClip();
+        }
+        self.max_scroll_y = (total_h - clip_h).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
+        self.draw_scrollbar_thumb(clip_top, clip_h, total_h.max(clip_h), theme);
+    }
+
+    fn render_aeri_search_widget_tab(
+        &mut self,
+        cx: f32,
+        cw: f32,
+        cfg: &AppConfig,
+        theme: &Theme,
+    ) {
+        draw_text_s(
+            &self.dc,
+            "Aeri 搜索",
+            &self.fmt_page_title,
+            Rect { x: cx, y: 12.0, w: cw, h: 28.0 },
+            theme.text_primary,
+        );
+
+        let row_h = 56.0;
+        let card1 = Rect { x: cx, y: 52.0, w: cw, h: row_h };
+        draw_card(&self.dc, card1, theme);
+        let show_expand_dd = cfg.widget_expand_enabled && cfg.aeri_search_widget_enabled;
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            card1,
+            IconKind::Search,
+            "开启 Aeri 搜索",
+            "在灵动岛显示 Aeri 搜索入口，展开后可搜索并播放歌曲",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            if show_expand_dd { 174.0 } else { 88.0 },
+        );
+        let toggle = Rect {
+            x: card1.x + card1.w - 78.0,
+            y: card1.y + (row_h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        if show_expand_dd {
+            let w = self.dropdown_width(DropdownKind::AeriSearchExpandMode, 140.0);
+            let dd_exp = Rect { x: toggle.x - 8.0 - w, y: card1.y + (row_h - 24.0) * 0.5, w, h: 24.0 };
+            self.draw_inline_dropdown(
+                dd_exp,
+                DropdownKind::AeriSearchExpandMode,
+                cfg.aeri_search_expand_mode.label_zh(),
+                None,
+                theme,
+            );
+        }
+        self.zones.push(HitZone { id: ControlId::ToggleAeriSearchWidget, rect: toggle });
+        draw_toggle(
+            &self.dc,
+            toggle,
+            cfg.aeri_search_widget_enabled,
+            self.hovered == Some(ControlId::ToggleAeriSearchWidget),
+            theme,
+        );
+
+        if !cfg.aeri_search_widget_enabled {
+            self.max_scroll_y = 0.0;
+            self.scroll_y = 0.0;
+            return;
+        }
+
+        let y = card1.y + card1.h + 12.0;
+        self.render_widget_order_card(cx, y, cw, WidgetKind::AeriSearch, cfg, theme);
+        self.max_scroll_y = 0.0;
+        self.scroll_y = 0.0;
+    }
+
     fn render_search_widget_tab(
         &mut self,
         cx: f32,
@@ -11979,6 +12351,8 @@ fn widget_kind_for_tab(tab: SettingsTab) -> Option<WidgetKind> {
         SettingsTab::WidgetDisk => WidgetKind::Disk,
         SettingsTab::WidgetSearch => WidgetKind::Search,
         SettingsTab::WidgetPrayer => WidgetKind::Prayer,
+        SettingsTab::WidgetAeri => WidgetKind::Aeri,
+        SettingsTab::WidgetAeriSearch => WidgetKind::AeriSearch,
         _ => return None,
     })
 }

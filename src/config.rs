@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
+use crate::aeri::AeriSettings;
 use crate::ai_monitor::{AiCompactStyle, AiExpandedStyle};
 use crate::battery::{BatteryExpandedStyle, BatteryWidgetStyle};
 use crate::calendar::LocalScheduleItem;
@@ -596,6 +597,15 @@ pub struct AppConfig {
     pub disk_style: DiskWidgetStyle,
     pub disk_expanded_style: DiskExpandedStyle,
     pub search_widget_enabled: bool,
+    // --- Aeri music widget ---
+    pub aeri_widget_enabled: bool,
+    pub aeri_search_widget_enabled: bool,
+    #[serde(deserialize_with = "deserialize_widget_expand_mode")]
+    pub aeri_expand_mode: WidgetExpandMode,
+    #[serde(deserialize_with = "deserialize_widget_expand_mode")]
+    pub aeri_search_expand_mode: WidgetExpandMode,
+    #[serde(default)]
+    pub aeri: AeriSettings,
     // --- Prayer times (مواقيت الصلاة) ---
     pub prayer_widget_enabled: bool,
     #[serde(deserialize_with = "deserialize_widget_expand_mode")]
@@ -889,6 +899,11 @@ impl Default for AppConfig {
             disk_style: DiskWidgetStyle::DrivePercent,
             disk_expanded_style: DiskExpandedStyle::DriveList,
             search_widget_enabled: true,
+            aeri_widget_enabled: false,
+            aeri_search_widget_enabled: false,
+            aeri_expand_mode: WidgetExpandMode::Expandable,
+            aeri_search_expand_mode: WidgetExpandMode::Expandable,
+            aeri: AeriSettings::default(),
             prayer_widget_enabled: false,
             prayer_expand_mode: WidgetExpandMode::Expandable,
             prayer_city: "开罗".to_string(),
@@ -941,6 +956,8 @@ impl AppConfig {
             WidgetKind::Disk => self.disk_expand_mode,
             WidgetKind::Search => self.search_expand_mode,
             WidgetKind::Prayer => self.prayer_expand_mode,
+            WidgetKind::Aeri => self.aeri_expand_mode,
+            WidgetKind::AeriSearch => self.aeri_search_expand_mode,
         }
     }
 
@@ -1129,6 +1146,8 @@ impl AppConfig {
 
     pub fn sanitize(&mut self) {
         set_use_24h(self.use_24h_time);
+        self.aeri.sanitize();
+        self.aeri.enabled = self.aeri_widget_enabled || self.aeri_search_widget_enabled;
         // Prayer times: a known city or valid coordinates, sane reminder.
         if !self.prayer_lat.is_finite() || !self.prayer_lon.is_finite() {
             self.prayer_lat = 30.0444;
@@ -1444,6 +1463,8 @@ impl AppConfig {
             WidgetKind::Disk => self.disk_widget_enabled,
             WidgetKind::Search => self.search_widget_enabled,
             WidgetKind::Prayer => self.prayer_widget_enabled,
+            WidgetKind::Aeri => self.aeri_widget_enabled,
+            WidgetKind::AeriSearch => self.aeri_search_widget_enabled,
         }
     }
 
@@ -1461,6 +1482,8 @@ impl AppConfig {
             WidgetKind::Disk => self.disk_widget_enabled = enabled,
             WidgetKind::Search => self.search_widget_enabled = enabled,
             WidgetKind::Prayer => self.prayer_widget_enabled = enabled,
+            WidgetKind::Aeri => self.aeri_widget_enabled = enabled,
+            WidgetKind::AeriSearch => self.aeri_search_widget_enabled = enabled,
         }
         if enabled {
             if !self.widget_order.contains(&kind) {
@@ -1682,9 +1705,11 @@ mod tests {
                 WidgetKind::Battery,
                 WidgetKind::Disk,
                 WidgetKind::Search,
+                WidgetKind::Prayer,
+                WidgetKind::Aeri,
+                WidgetKind::AeriSearch,
                 WidgetKind::FileRelay,
-                WidgetKind::Clipboard,
-                WidgetKind::Prayer
+                WidgetKind::Clipboard
             ]
         );
         cfg.set_widget_enabled(WidgetKind::Resource, true);

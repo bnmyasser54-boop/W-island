@@ -504,6 +504,7 @@ pub enum HitTarget {
     AiQuota(crate::widgets::AiQuotaHit),
     FileRelay(crate::widgets::FileRelayHit),
     Search(crate::widgets::SearchHit),
+    Aeri(crate::aeri::AeriHit),
     /// A row of the lyric source panel.
     LyricSourceRow(usize),
     /// The body of the lyric source panel (no-op).
@@ -572,6 +573,7 @@ pub struct IslandLayout {
     pub ai_layout: crate::widgets::AiQuotaCardLayout,
     pub file_relay_layout: crate::widgets::FileRelayCardLayout,
     pub search_layout: crate::widgets::SearchCardLayout,
+    pub aeri_layout: crate::widgets::AeriCardLayout,
     /// Row hit rects of the lyric source panel (zeroed when it is closed).
     pub lyric_source_rows: [Rect; 8],
     pub lyric_source_panel: Rect,
@@ -3104,6 +3106,14 @@ impl IslandRenderer {
                     HitTarget::None
                 };
             }
+            let aeri_hit = layout.aeri_layout.hit_test(x, y);
+            if aeri_hit != crate::aeri::AeriHit::None {
+                return if layout.panel_opacity >= 0.65 {
+                    HitTarget::Aeri(aeri_hit)
+                } else {
+                    HitTarget::None
+                };
+            }
         }
         if layout.art_hit.contains(x, y) {
             return HitTarget::AlbumArt;
@@ -3488,6 +3498,7 @@ impl IslandRenderer {
         self.layout.ai_layout.clear();
         self.layout.file_relay_layout.clear();
         self.layout.search_layout.clear();
+        self.layout.aeri_layout.clear();
         let clip_hover = match hover_target {
             HitTarget::Clipboard(ch) => ch,
             _ => crate::widgets::ClipboardHit::None,
@@ -4032,6 +4043,11 @@ impl IslandRenderer {
                         },
                         &mut renderer.layout.search_layout,
                         search_card,
+                        match hover_target {
+                            HitTarget::Aeri(ah) => ah,
+                            _ => crate::aeri::AeriHit::None,
+                        },
+                        &mut renderer.layout.aeri_layout,
                     );
                     renderer.draw_widget_card_settings_btn(
                         dc,
