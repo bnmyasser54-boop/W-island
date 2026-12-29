@@ -1,6 +1,5 @@
 #![windows_subsystem = "windows"]
 
-mod aeri;
 mod ai_monitor;
 mod alarm_audio;
 mod audio;
