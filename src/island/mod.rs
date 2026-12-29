@@ -4809,7 +4809,7 @@ impl IslandWindow {
         let media_playing = media.has_session && media.is_playing;
         let widgets_enabled = !side_mode && crate::widgets::has_any_visible_widget(cfg);
         let widgets_visible =
-            !side_mode && crate::widgets::has_any_visible_widget_for_media(cfg, media_playing);
+            !side_mode && crate::widgets::has_any_compact_widget_for_media(cfg, media_playing);
         if !self.expanded && self.morph_spring.value <= 0.01 {
             self.expanded_target = crate::widgets::ExpandedTarget::Base;
         } else if let crate::widgets::ExpandedTarget::Widget(wk) = self.expanded_target {

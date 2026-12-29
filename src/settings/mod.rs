@@ -1350,6 +1350,7 @@ pub enum ResetField {
     PrayerPhraseEnglish,
     PrayerDisplayMode,
     PrayerAlternateSpeed,
+    WidgetHideCompact(WidgetKind),
 }
 
 impl ResetField {
@@ -1598,6 +1599,7 @@ impl ResetField {
             }
             Self::DiskStyle => cfg.disk_style != def.disk_style,
             Self::DiskExpandedStyle => cfg.disk_expanded_style != def.disk_expanded_style,
+            Self::WidgetHideCompact(kind) => cfg.widget_compact_hidden(kind),
             Self::SearchWidgetEnabled => {
                 cfg.search_widget_enabled != def.search_widget_enabled
                     || (cfg.widget_expand_enabled
@@ -1874,6 +1876,7 @@ impl ResetField {
             }
             Self::DiskStyle => cfg.disk_style = def.disk_style,
             Self::DiskExpandedStyle => cfg.disk_expanded_style = def.disk_expanded_style,
+            Self::WidgetHideCompact(kind) => cfg.set_widget_compact_hidden(kind, false),
             Self::SearchWidgetEnabled => {
                 cfg.set_widget_enabled(WidgetKind::Search, def.search_widget_enabled);
                 cfg.set_widget_enabled(WidgetKind::Prayer, def.prayer_widget_enabled);
@@ -2058,6 +2061,7 @@ pub enum ControlId {
     BtnResetDefaults,
     BtnExportConfig,
     BtnImportConfig,
+    ToggleWidgetHideCompact(WidgetKind),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -3280,6 +3284,13 @@ impl SettingsWindow {
                 self.general_error = None;
                 cfg.hide_from_capture = enabled;
 
+                SettingsAction::ConfigChanged
+            }
+            ControlId::ToggleWidgetHideCompact(kind)
+            | ControlId::ResetParam(ResetField::WidgetHideCompact(kind)) => {
+                let hidden = hit == ControlId::ToggleWidgetHideCompact(kind)
+                    && !cfg.widget_compact_hidden(kind);
+                cfg.set_widget_compact_hidden(kind, hidden);
                 SettingsAction::ConfigChanged
             }
             ControlId::ToggleToastEnabled => {
@@ -7457,7 +7468,8 @@ impl SettingsWindow {
             cfg,
             theme,
         );
-        let total_bottom = order_y + 48.0 + self.scroll_y;
+        self.render_widget_hide_compact_card(cx, (order_y) + 56.0, cw, WidgetKind::Resource, cfg, theme);
+        let total_bottom = order_y + 104.0 + self.scroll_y;
         self.max_scroll_y = (total_bottom - (SETTINGS_H_DIP - 20.0)).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
 
@@ -7635,6 +7647,7 @@ impl SettingsWindow {
             cfg,
             theme,
         );
+        self.render_widget_hide_compact_card(cx, (exp_card.y + exp_card.h + 12.0) + 56.0, cw, WidgetKind::Network, cfg, theme);
     }
 
     pub fn poll_city_search(&mut self, cfg: &mut AppConfig) -> (bool, bool) {
@@ -8926,7 +8939,8 @@ impl SettingsWindow {
         y += card3.h + 10.0;
 
         self.render_widget_order_card(cx, y, cw, WidgetKind::Weather, cfg, theme);
-        let total_bottom = y + 48.0 + self.scroll_y;
+        self.render_widget_hide_compact_card(cx, (y) + 56.0, cw, WidgetKind::Weather, cfg, theme);
+        let total_bottom = y + 104.0 + self.scroll_y;
         self.max_scroll_y = (total_bottom - (SETTINGS_H_DIP - 20.0)).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
 
@@ -9117,6 +9131,7 @@ impl SettingsWindow {
             cfg,
             theme,
         );
+        self.render_widget_hide_compact_card(cx, (exp_card.y + exp_card.h + 12.0) + 56.0, cw, WidgetKind::Clipboard, cfg, theme);
     }
 
     fn render_battery_widget_tab(
@@ -9242,6 +9257,7 @@ impl SettingsWindow {
             cfg,
             theme,
         );
+        self.render_widget_hide_compact_card(cx, (exp_card.y + exp_card.h + 12.0) + 56.0, cw, WidgetKind::Battery, cfg, theme);
     }
 
     fn render_clock_widget_tab(&mut self, cx: f32, cw: f32, cfg: &AppConfig, theme: &Theme) {
@@ -9267,7 +9283,7 @@ impl SettingsWindow {
         let total_bottom = if cfg.clock_widget_enabled {
             self.clock_city_max_scroll = total_matched.saturating_sub(visible_cities);
             self.clock_city_scroll = self.clock_city_scroll.min(self.clock_city_max_scroll);
-            52.0 + row_h + 10.0 + row_h + 10.0 + sound_h + 10.0 + city_card_h + 10.0 + row_h * 4.0 + 10.0 + 48.0
+            52.0 + row_h + 10.0 + row_h + 10.0 + sound_h + 10.0 + city_card_h + 10.0 + row_h * 4.0 + 10.0 + 104.0
         } else {
             self.clock_city_max_scroll = 0;
             self.clock_city_scroll = 0;
@@ -9452,6 +9468,7 @@ impl SettingsWindow {
         y += pomo_card.h + 10.0;
 
         self.render_widget_order_card(cx, y, cw, WidgetKind::Clock, cfg, theme);
+        self.render_widget_hide_compact_card(cx, (y) + 56.0, cw, WidgetKind::Clock, cfg, theme);
         let view_h = clip_bottom - clip_top;
         unsafe { self.dc.PopAxisAlignedClip(); }
         self.draw_scrollbar_thumb(clip_top, view_h, (total_bottom - clip_top).max(view_h), theme);
@@ -9575,8 +9592,9 @@ impl SettingsWindow {
         y += group_card.h + 12.0;
 
         self.render_widget_order_card(cx, y, cw, WidgetKind::AiQuota, cfg, theme);
-        self.max_scroll_y = 0.0;
-        self.scroll_y = 0.0;
+        self.render_widget_hide_compact_card(cx, (y) + 56.0, cw, WidgetKind::AiQuota, cfg, theme);
+        self.max_scroll_y = (y + 56.0 + 48.0 + 16.0 - (SETTINGS_H_DIP - 20.0)).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
     }
 
     fn render_file_relay_widget_tab(
@@ -9692,8 +9710,9 @@ impl SettingsWindow {
 
         y += group_card.h + 12.0;
         self.render_widget_order_card(cx, y, cw, WidgetKind::FileRelay, cfg, theme);
-        self.max_scroll_y = 0.0;
-        self.scroll_y = 0.0;
+        self.render_widget_hide_compact_card(cx, (y) + 56.0, cw, WidgetKind::FileRelay, cfg, theme);
+        self.max_scroll_y = (y + 56.0 + 48.0 + 16.0 - (SETTINGS_H_DIP - 20.0)).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
     }
 
     fn render_prayer_widget_tab(
@@ -10266,7 +10285,8 @@ impl SettingsWindow {
         y += test_card.h + 12.0;
 
         self.render_widget_order_card(cx, y, cw, WidgetKind::Prayer, cfg, theme);
-        y += 48.0;
+        self.render_widget_hide_compact_card(cx, (y) + 56.0, cw, WidgetKind::Prayer, cfg, theme);
+        y += 104.0;
 
         unsafe {
             self.dc.PopAxisAlignedClip();
@@ -10374,8 +10394,9 @@ impl SettingsWindow {
 
         y += group_card.h + 12.0;
         self.render_widget_order_card(cx, y, cw, WidgetKind::Disk, cfg, theme);
-        self.max_scroll_y = 0.0;
-        self.scroll_y = 0.0;
+        self.render_widget_hide_compact_card(cx, (y) + 56.0, cw, WidgetKind::Disk, cfg, theme);
+        self.max_scroll_y = (y + 56.0 + 48.0 + 16.0 - (SETTINGS_H_DIP - 20.0)).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
     }
 
     fn render_search_widget_tab(
@@ -11189,7 +11210,8 @@ impl SettingsWindow {
 
         y += row_h * 2.0 + 12.0;
         self.render_widget_order_card(cx, y, cw, WidgetKind::Search, cfg, theme);
-        let total_h = (y + 48.0) - card1.y;
+        self.render_widget_hide_compact_card(cx, (y) + 56.0, cw, WidgetKind::Search, cfg, theme);
+        let total_h = (y + 104.0) - card1.y;
         unsafe {
             self.dc.PopAxisAlignedClip();
         }
@@ -11646,6 +11668,7 @@ impl SettingsWindow {
         y += 14.0;
 
         self.render_widget_order_card(cx, y, cw, WidgetKind::Calendar, cfg, theme);
+        self.render_widget_hide_compact_card(cx, (y) + 56.0, cw, WidgetKind::Calendar, cfg, theme);
 
         unsafe {
             self.dc.PopAxisAlignedClip();
@@ -11693,6 +11716,52 @@ impl SettingsWindow {
             theme,
             theme.pill_bg,
         );
+    }
+
+    /// Standard per-widget card: hide this widget from the compact capsule strip.
+    /// The widget keeps its expanded page in the expanded pager.
+    fn render_widget_hide_compact_card(
+        &mut self,
+        cx: f32,
+        y: f32,
+        cw: f32,
+        kind: WidgetKind,
+        cfg: &AppConfig,
+        theme: &Theme,
+    ) {
+        let card = Rect { x: cx, y, w: cw, h: 48.0 };
+        draw_card(&self.dc, card, theme);
+        let hidden = cfg.widget_compact_hidden(kind);
+        draw_setting_row_header(
+            &self.dc,
+            &mut self.svg,
+            card,
+            IconKind::Eye,
+            "隐藏胶囊图标",
+            "开启后该组件只在展开页面出现，不在灵动岛胶囊条上显示",
+            theme,
+            &self.fmt_row_title,
+            &self.fmt_row_sub,
+            88.0,
+        );
+        let toggle = Rect {
+            x: card.x + card.w - 78.0,
+            y: card.y + (card.h - 20.0) * 0.5,
+            w: 38.0,
+            h: 20.0,
+        };
+        self.zones.push(HitZone {
+            id: ControlId::ToggleWidgetHideCompact(kind),
+            rect: toggle,
+        });
+        draw_toggle(
+            &self.dc,
+            toggle,
+            hidden,
+            self.hovered == Some(ControlId::ToggleWidgetHideCompact(kind)),
+            theme,
+        );
+        self.push_reset_btn(card, ResetField::WidgetHideCompact(kind), cfg, theme);
     }
 
     fn render_widget_order_card(

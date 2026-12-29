@@ -1958,6 +1958,14 @@ pub fn has_any_visible_widget_for_media(cfg: &AppConfig, media_playing: bool) ->
     visible_widgets_for_media(cfg, media_playing)[0].is_some()
 }
 
+pub fn has_any_compact_widget(cfg: &AppConfig) -> bool {
+    compact_widgets(cfg)[0].is_some()
+}
+
+pub fn has_any_compact_widget_for_media(cfg: &AppConfig, media_playing: bool) -> bool {
+    compact_widgets_for_media(cfg, media_playing)[0].is_some()
+}
+
 pub fn is_widget_visible(cfg: &AppConfig, kind: WidgetKind) -> bool {
     match kind {
         WidgetKind::Resource => {
@@ -1983,6 +1991,34 @@ pub fn is_widget_visible(cfg: &AppConfig, kind: WidgetKind) -> bool {
         WidgetKind::Search => cfg.search_widget_enabled && cfg.search_show_strip_icon,
         WidgetKind::Prayer => cfg.prayer_widget_enabled,
     }
+}
+
+/// Visible on the island AND not hidden from the compact capsule strip.
+pub fn is_widget_compact_visible(cfg: &AppConfig, kind: WidgetKind) -> bool {
+    is_widget_visible(cfg, kind) && !cfg.widget_compact_hidden(kind)
+}
+
+/// Widgets shown on the compact capsule strip, in `widget_order`.
+pub fn compact_widgets(cfg: &AppConfig) -> [Option<WidgetKind>; WidgetKind::COUNT] {
+    compact_widgets_for_media(cfg, false)
+}
+
+pub fn compact_widgets_for_media(
+    cfg: &AppConfig,
+    media_playing: bool,
+) -> [Option<WidgetKind>; WidgetKind::COUNT] {
+    let mut out = [None; WidgetKind::COUNT];
+    let mut idx = 0usize;
+    for &kind in &cfg.widget_order {
+        if is_widget_compact_visible(cfg, kind)
+            && !cfg.is_widget_hidden_for_media(kind, media_playing)
+            && idx < out.len()
+        {
+            out[idx] = Some(kind);
+            idx += 1;
+        }
+    }
+    out
 }
 
 const WIDGET_ITEM_GAP: f32 = 4.0;
@@ -2245,7 +2281,7 @@ pub fn measure_widgets_content_width_for_media(
 ) -> f32 {
     let mut total = 0.0f32;
     let mut count = 0usize;
-    for kind in visible_widgets_for_media(cfg, media_playing)
+    for kind in compact_widgets_for_media(cfg, media_playing)
         .into_iter()
         .flatten()
     {
@@ -2294,7 +2330,7 @@ pub fn measure_widgets_content_width(
 ) -> f32 {
     let mut total = 0.0f32;
     let mut count = 0usize;
-    for kind in visible_widgets(cfg).into_iter().flatten() {
+    for kind in compact_widgets(cfg).into_iter().flatten() {
         let w = measure_widget_width(cfg, kind, weather, clipboard, calendar);
         if w > 0.0 {
             if count > 0 {
@@ -2363,7 +2399,7 @@ impl WidgetAnimator {
 
         let mut cursor = 0.0f32;
         let mut count = 0usize;
-        for kind in visible_widgets(cfg).into_iter().flatten() {
+        for kind in compact_widgets(cfg).into_iter().flatten() {
             let w = measure_widget_width(cfg, kind, &def_w, &def_c, &def_cal);
             if w > 0.0 {
                 if count > 0 {
@@ -2446,7 +2482,7 @@ impl WidgetAnimator {
         let mut cursor = 0.0f32;
         let mut count = 0usize;
         if !side_mode {
-            for kind in visible_widgets_for_media(cfg, media_playing)
+            for kind in compact_widgets_for_media(cfg, media_playing)
                 .into_iter()
                 .flatten()
             {
@@ -3019,7 +3055,7 @@ impl WidgetRenderer {
         let font_gen = crate::gfx::ui_font_generation() as u64;
         let mut out = [0.0f32; WidgetKind::COUNT];
 
-        if is_widget_visible(cfg, WidgetKind::Resource) {
+        if is_widget_compact_visible(cfg, WidgetKind::Resource) {
             out[WidgetKind::Resource.index()] = measure_widget_width(
                 cfg,
                 WidgetKind::Resource,
@@ -3029,7 +3065,7 @@ impl WidgetRenderer {
             );
         }
 
-        if is_widget_visible(cfg, WidgetKind::Network) {
+        if is_widget_compact_visible(cfg, WidgetKind::Network) {
             let has_dl = cfg.network_show_download;
             let has_ul = cfg.network_show_upload;
             let single_rate = has_dl ^ has_ul;
@@ -3098,7 +3134,7 @@ impl WidgetRenderer {
             }
         }
 
-        if is_widget_visible(cfg, WidgetKind::Weather) {
+        if is_widget_compact_visible(cfg, WidgetKind::Weather) {
             let text = snap
                 .weather
                 .format_island_text(cfg.weather_primary_layout, cfg.weather_extra_metric);
@@ -3117,7 +3153,7 @@ impl WidgetRenderer {
             }
         }
 
-        if is_widget_visible(cfg, WidgetKind::Clipboard) {
+        if is_widget_compact_visible(cfg, WidgetKind::Clipboard) {
             let count = snap.clipboard.total_count();
             let prev = snap.clipboard.latest_compact_preview();
             let mut key = font_gen.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (cfg.clipboard_style as u64);
@@ -3149,7 +3185,7 @@ impl WidgetRenderer {
             }
         }
 
-        if is_widget_visible(cfg, WidgetKind::Battery) {
+        if is_widget_compact_visible(cfg, WidgetKind::Battery) {
             let (first, second) = snap.battery.top_two();
             let dual_active = cfg.battery_style == BatteryWidgetStyle::DualRings && second.is_some();
             let p1 = first.map(|d| d.percent).unwrap_or(255);
@@ -3185,7 +3221,7 @@ impl WidgetRenderer {
             }
         }
 
-        if is_widget_visible(cfg, WidgetKind::Calendar) {
+        if is_widget_compact_visible(cfg, WidgetKind::Calendar) {
             let lbl = if snap.calendar.compact_label.is_empty() {
                 "无日程"
             } else {
@@ -3211,7 +3247,7 @@ impl WidgetRenderer {
             }
         }
 
-        if is_widget_visible(cfg, WidgetKind::Clock) {
+        if is_widget_compact_visible(cfg, WidgetKind::Clock) {
             let ck = &snap.clock;
             let primary = if ck.compact_text.is_empty() {
                 "本地 00:00"
@@ -3248,7 +3284,7 @@ impl WidgetRenderer {
             }
         }
 
-        if is_widget_visible(cfg, WidgetKind::Prayer) {
+        if is_widget_compact_visible(cfg, WidgetKind::Prayer) {
             let pr = &snap.prayer;
             let (label, label2) = if pr.valid {
                 let (time_text, rem_text, rem_after) = prayer_strip_texts(cfg, pr);
@@ -3280,7 +3316,7 @@ impl WidgetRenderer {
             }
         }
 
-        if is_widget_visible(cfg, WidgetKind::AiQuota) {
+        if is_widget_compact_visible(cfg, WidgetKind::AiQuota) {
             let now_epoch = current_unix_secs();
             let summary = snap.ai_quota.compact_summary(now_epoch);
             let (tag, pct_txt, eta_txt) = match &summary {
@@ -3327,7 +3363,7 @@ impl WidgetRenderer {
             }
         }
 
-        if is_widget_visible(cfg, WidgetKind::FileRelay) {
+        if is_widget_compact_visible(cfg, WidgetKind::FileRelay) {
             let count = snap.file_relay.items.len();
             let key = (font_gen.wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 ^ ((cfg.file_relay_style as u64) << 16)
@@ -3355,13 +3391,13 @@ impl WidgetRenderer {
             }
         }
 
-        if is_widget_visible(cfg, WidgetKind::Search) {
+        if is_widget_compact_visible(cfg, WidgetKind::Search) {
             out[WidgetKind::Search.index()] = 24.0;
         }
 
         for plugin in crate::plugins::all() {
             let kind = plugin.kind();
-            if !is_widget_visible(cfg, kind) {
+            if !is_widget_compact_visible(cfg, kind) {
                 continue;
             }
             let base = font_gen.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (kind as u64);
@@ -12504,6 +12540,9 @@ fn compute_widget_cache_key(
         if plugin.enabled(cfg) {
             h = plugin.mix_hash(h, cfg, snap);
         }
+    }
+    for kind in WidgetKind::ALL {
+        mix(&mut h, cfg.widget_compact_hidden(kind) as u64);
     }
     mix(&mut h, cfg.search_widget_enabled as u64);
     mix(&mut h, cfg.search_show_strip_icon as u64);

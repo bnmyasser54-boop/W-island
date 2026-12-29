@@ -498,6 +498,10 @@ pub struct AppConfig {
     pub word_karaoke_style: WordKaraokeStyle,
     pub widget_order: Vec<WidgetKind>,
     pub sidebar_order: Vec<WidgetKind>,
+    /// Widgets hidden from the compact capsule strip. Their expanded page
+    /// (and its slot in the expanded pager) stays available.
+    #[serde(default)]
+    pub widget_hide_compact: Vec<WidgetKind>,
     pub resource_widget_enabled: bool,
     #[serde(
         alias = "resource_expand_enabled",
@@ -818,6 +822,7 @@ impl Default for AppConfig {
             word_karaoke_style: WordKaraokeStyle::Classic,
             widget_order: Vec::new(),
             sidebar_order: WidgetKind::DEFAULT_SIDEBAR_ORDER.to_vec(),
+            widget_hide_compact: Vec::new(),
             resource_widget_enabled: false,
             resource_expand_mode: WidgetExpandMode::Expandable,
             resource_show_cpu: true,
@@ -927,6 +932,20 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Whether the widget is hidden from the compact capsule strip.
+    pub fn widget_compact_hidden(&self, kind: WidgetKind) -> bool {
+        self.widget_hide_compact.contains(&kind)
+    }
+
+    pub fn set_widget_compact_hidden(&mut self, kind: WidgetKind, hidden: bool) {
+        let has = self.widget_hide_compact.contains(&kind);
+        if hidden && !has {
+            self.widget_hide_compact.push(kind);
+        } else if !hidden && has {
+            self.widget_hide_compact.retain(|k| *k != kind);
+        }
+    }
+
     pub fn widget_expand_mode_for(&self, kind: WidgetKind) -> WidgetExpandMode {
         match kind {
             WidgetKind::Resource => self.resource_expand_mode,
@@ -1129,6 +1148,11 @@ impl AppConfig {
 
     pub fn sanitize(&mut self) {
         set_use_24h(self.use_24h_time);
+        // Hidden-from-capsule list: each widget once, in canonical order.
+        self.widget_hide_compact = WidgetKind::ALL
+            .into_iter()
+            .filter(|k| self.widget_hide_compact.contains(k))
+            .collect();
         // Prayer times: a known city or valid coordinates, sane reminder.
         if !self.prayer_lat.is_finite() || !self.prayer_lon.is_finite() {
             self.prayer_lat = 30.0444;
