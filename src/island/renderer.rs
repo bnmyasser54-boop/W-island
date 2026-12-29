@@ -485,7 +485,7 @@ fn lyric_transition_kinematics(
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HitTarget {
     None,
     PillBody,
