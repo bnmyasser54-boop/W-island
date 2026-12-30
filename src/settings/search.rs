@@ -636,40 +636,6 @@ pub(super) const ITEMS: &[(SettingsTab, &str, &str)] = &[
         "礼拜卡片高度",
         "展开后的礼拜时间卡片有多高",
     ),
-    (
-        SettingsTab::WidgetAeri,
-        "开启 Aeri 音乐",
-        "连接本机 Aeri 桥接服务，在灵动岛显示正在播放与播放控制",
-    ),
-    (
-        SettingsTab::WidgetAeri,
-        "灵动岛显示样式",
-        "选择收起时在灵动岛上展示的 Aeri 形态",
-    ),
-    (
-        SettingsTab::WidgetAeri,
-        "展开态卡片布局",
-        "选择展开后 Aeri 面板的内容",
-    ),
-    (
-        SettingsTab::WidgetAeri,
-        "动态取色",
-        "使用封面主色为胶囊与展开页上色",
-    ),
-    (SettingsTab::WidgetAeri, "逐词歌词", "歌词随播放进度逐词高亮"),
-    (SettingsTab::WidgetAeri, "仅离线下载", "只显示已下载的歌曲，不向在线目录搜索"),
-    (
-        SettingsTab::WidgetAeri,
-        "停用默认媒体控制",
-        "Aeri 接管媒体时，不再向系统媒体会话发送重复的播放命令",
-    ),
-    (SettingsTab::WidgetAeri, "组件排序", "灵动岛组件显示顺序"),
-    (
-        SettingsTab::WidgetAeriSearch,
-        "开启 Aeri 搜索",
-        "在灵动岛显示 Aeri 搜索入口，展开后可搜索并播放歌曲",
-    ),
-    (SettingsTab::WidgetAeriSearch, "组件排序", "灵动岛组件显示顺序"),
 ];
 
 pub(super) fn visible(cfg: &crate::config::AppConfig, tab: SettingsTab, title: &str) -> bool {
@@ -740,10 +706,6 @@ pub(super) fn visible(cfg: &crate::config::AppConfig, tab: SettingsTab, title: &
         (SettingsTab::WidgetDisk, _) => cfg.disk_widget_enabled,
         (SettingsTab::WidgetSearch, "开启搜索") => true,
         (SettingsTab::WidgetSearch, _) => cfg.search_widget_enabled,
-        (SettingsTab::WidgetAeri, "开启 Aeri 音乐") => true,
-        (SettingsTab::WidgetAeri, _) => cfg.aeri_widget_enabled,
-        (SettingsTab::WidgetAeriSearch, "开启 Aeri 搜索") => true,
-        (SettingsTab::WidgetAeriSearch, _) => cfg.aeri_search_widget_enabled,
         _ => true,
     }
 }
