@@ -119,6 +119,7 @@ pub enum IslandEvent {
     OpenSettings,
     ShowContextMenu(i32, i32),
     MediaCmd(MediaCommand),
+    AeriCmd(crate::aeri::AeriAction),
     SelectSession(String),
     SaveClipboardPinned(Vec<String>),
     ToggleCalendarDone { id: u64, date_key: String },
@@ -130,6 +131,12 @@ pub enum IslandEvent {
     OpenUrl(String),
     /// Use this lyric source for the current track (the source button).
     PinLyricSource(crate::config::LyricSource),
+}
+
+impl IslandWindow {
+    pub fn aeri_service_mut(&mut self) -> &mut crate::aeri::AeriBridgeService {
+        self.widget_monitor.aeri_service_mut()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3284,6 +3291,7 @@ impl IslandWindow {
             | HitTarget::AiQuota(_)
             | HitTarget::FileRelay(_)
             | HitTarget::Search(_)
+            | HitTarget::Aeri(_)
             | HitTarget::LyricSourceRow(_) => true,
             HitTarget::LyricSourcePanel => false,
             HitTarget::PillBody => {
@@ -3691,6 +3699,63 @@ impl IslandWindow {
                     );
                 }
                 IslandEvent::None
+            }
+            HitTarget::Aeri(aeri_hit) => {
+                use crate::aeri::{AeriAction, AeriCommandPreset, AeriHit};
+                let snap = self.widget_monitor.snapshot().aeri.clone();
+                match aeri_hit {
+                    AeriHit::Toggle => IslandEvent::AeriCmd(AeriAction::Toggle),
+                    AeriHit::Previous => IslandEvent::AeriCmd(AeriAction::Previous),
+                    AeriHit::Next => IslandEvent::AeriCmd(AeriAction::Next),
+                    AeriHit::Seek(delta) => IslandEvent::AeriCmd(AeriAction::SeekRelative(delta)),
+                    AeriHit::SearchResult(i) => match snap.search_results.get(i) {
+                        Some(track) => {
+                            IslandEvent::AeriCmd(AeriAction::PlayNow(track.id.clone()))
+                        }
+                        None => IslandEvent::None,
+                    },
+                    AeriHit::QueueItem(i) => match snap.up_next.get(i) {
+                        Some(item) => IslandEvent::AeriCmd(AeriAction::PlayQueueIndex(
+                            item.index,
+                            item.track.id.clone(),
+                        )),
+                        None => IslandEvent::None,
+                    },
+                    AeriHit::DownloadItem(i) => match snap.downloaded_tracks().nth(i) {
+                        Some(track) => {
+                            IslandEvent::AeriCmd(AeriAction::PlayDownload(track.path.clone()))
+                        }
+                        None => IslandEvent::None,
+                    },
+                    AeriHit::Command(i) => match AeriCommandPreset::ALL.get(i) {
+                        Some(preset) => match preset {
+                            AeriCommandPreset::Toggle => IslandEvent::AeriCmd(AeriAction::Toggle),
+                            AeriCommandPreset::Previous => IslandEvent::AeriCmd(AeriAction::Previous),
+                            AeriCommandPreset::Next => IslandEvent::AeriCmd(AeriAction::Next),
+                            AeriCommandPreset::Shuffle => IslandEvent::AeriCmd(AeriAction::Shuffle),
+                            AeriCommandPreset::RepeatOff => {
+                                IslandEvent::AeriCmd(AeriAction::Repeat(crate::aeri::AeriRepeatMode::Off))
+                            }
+                            AeriCommandPreset::RepeatAll => {
+                                IslandEvent::AeriCmd(AeriAction::Repeat(crate::aeri::AeriRepeatMode::All))
+                            }
+                            AeriCommandPreset::RepeatOne => {
+                                IslandEvent::AeriCmd(AeriAction::Repeat(crate::aeri::AeriRepeatMode::One))
+                            }
+                            AeriCommandPreset::Like => IslandEvent::AeriCmd(AeriAction::Like(true)),
+                            AeriCommandPreset::Dislike => IslandEvent::AeriCmd(AeriAction::Dislike(true)),
+                            AeriCommandPreset::VolumeUp => IslandEvent::AeriCmd(AeriAction::VolumeUp),
+                            AeriCommandPreset::VolumeDown => IslandEvent::AeriCmd(AeriAction::VolumeDown),
+                            AeriCommandPreset::RefreshDownloads => {
+                                IslandEvent::AeriCmd(AeriAction::RefreshDownloads)
+                            }
+                            _ => IslandEvent::None,
+                        },
+                        None => IslandEvent::None,
+                    },
+                    AeriHit::OpenSearch => IslandEvent::None,
+                    AeriHit::None => IslandEvent::None,
+                }
             }
             HitTarget::Search(search_hit) => {
                 use crate::widgets::SearchHit;
@@ -4826,6 +4891,8 @@ impl IslandWindow {
                 crate::widgets::WidgetKind::Disk => cfg.disk_widget_enabled,
                 crate::widgets::WidgetKind::Search => cfg.search_widget_enabled,
                 crate::widgets::WidgetKind::Prayer => cfg.prayer_widget_enabled,
+                crate::widgets::WidgetKind::Aeri => cfg.aeri_widget_enabled,
+                crate::widgets::WidgetKind::AeriSearch => cfg.aeri_search_widget_enabled,
             };
             if side_mode || !enabled || !cfg.can_page_widget(wk) {
                 self.expanded_target = crate::widgets::ExpandedTarget::Base;
